@@ -1,5 +1,10 @@
+mod cjk_encoding_detector;
+mod convert_input;
+
 use opencc_jieba_rs::{CustomDictFileSpec, CustomDictMode, DictSlot};
 use std::path::PathBuf;
+
+pub use convert_input::read_convert_input;
 
 pub fn parse_custom_dict_spec(
     arg: &str,

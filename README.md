@@ -818,7 +818,8 @@ Options:
   -n, --norm-compat                   Normalize CJK Compatibility Ideographs before processing
   -E, --norm-compat-extended          Normalize extended Unicode compatibility forms before processing
       --detofu                        Apply DeTofu fallback for CJK Extension B-I characters after conversion
-      --in-enc <encoding>             Encoding for input: UTF-8|GB2312|GBK|gb18030|BIG5 [default: UTF-8]
+  -q, --quiet                        Suppress input encoding detection messages
+      --in-enc <encoding>             Input encoding (default: auto for files, UTF-8 for stdin)
       --out-enc <encoding>            Encoding for output: UTF-8|GB2312|GBK|gb18030|BIG5 [default: UTF-8]
   -h, --help                          Print help
 ```

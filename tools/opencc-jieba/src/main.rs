@@ -3,7 +3,7 @@ use clap::{Arg, ArgMatches, Command};
 use encoding_rs::Encoding;
 use encoding_rs_io::DecodeReaderBytesBuilder;
 use opencc_jieba_rs::{OpenCC, OpenccConfig};
-use opencc_tool_common::parse_custom_dict_spec;
+use opencc_tool_common::{parse_custom_dict_spec, read_convert_input};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fs::File;
@@ -63,7 +63,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .action(clap::ArgAction::SetTrue)
                         .help("Apply DeTofu fallback for CJK Extension B-I characters after conversion"),
                 )
-                .args(enc_args())
+                .arg(
+                    Arg::new("quiet")
+                        .short('q')
+                        .long("quiet")
+                        .action(clap::ArgAction::SetTrue)
+                        .help("Suppress input encoding detection messages"),
+                )
+                .args(enc_args(true))
         )
         .subcommand(
             Command::new("office")
@@ -162,7 +169,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
                 .arg(user_dict_arg())
                 .args(normalization_args())
-                .args(enc_args()),
+                .args(enc_args(false)),
         )
         .get_matches();
 
@@ -264,14 +271,20 @@ fn normalization_args() -> Vec<Arg> {
     ]
 }
 
-fn enc_args() -> Vec<Arg> {
-    vec![
-        Arg::new("in_enc")
-            .long("in-enc")
-            .value_name("encoding")
+fn enc_args(convert: bool) -> Vec<Arg> {
+    let input = Arg::new("in_enc")
+        .long("in-enc")
+        .value_name("encoding")
+        .global(true);
+    let input = if convert {
+        input.help("Input encoding (default: auto for files, UTF-8 for stdin)")
+    } else {
+        input
             .default_value("UTF-8")
-            .global(true)
-            .help("Encoding for input: UTF-8|GB2312|GBK|gb18030|BIG5"),
+            .help("Encoding for input: UTF-8|GB2312|GBK|gb18030|BIG5")
+    };
+    vec![
+        input,
         Arg::new("out_enc")
             .long("out-enc")
             .value_name("encoding")
@@ -285,11 +298,10 @@ fn handle_convert(matches: &ArgMatches) -> Result<(), Box<dyn std::error::Error>
     let input_file = matches.get_one::<String>("input");
     let output_file = matches.get_one::<String>("output");
     let config = matches.get_one::<String>("config").unwrap();
-    let in_enc = matches.get_one::<String>("in_enc").unwrap();
+    let in_enc = matches.get_one::<String>("in_enc").map(String::as_str);
     let out_enc = matches.get_one::<String>("out_enc").unwrap();
     let punctuation = matches.get_flag("punct");
 
-    validate_encoding(in_enc)?;
     validate_encoding(out_enc)?;
     if let Some(input) = input_file {
         validate_input_file(input)?;
@@ -313,23 +325,12 @@ fn handle_convert(matches: &ArgMatches) -> Result<(), Box<dyn std::error::Error>
         },
     );
 
-    let is_console = input_file.is_none();
-    let mut input: Box<dyn Read> = match input_file {
-        Some(file_name) => Box::new(open_input_file(file_name)?),
-        None => {
-            if io::stdin().is_terminal() {
-                eprintln!("{PROMPT_CONVERT}");
-            }
-            Box::new(BufReader::new(io::stdin().lock()))
-        }
-    };
-
-    let mut buffer = read_input(&mut *input, is_console)?;
-    if should_remove_bom(in_enc, out_enc) {
-        remove_utf8_bom(&mut buffer);
-    }
-
-    let input_str = decode_input(&buffer, in_enc)?;
+    let input_str = read_convert_input(
+        input_file.map(String::as_str),
+        in_enc,
+        matches.get_flag("quiet"),
+        PROMPT_CONVERT,
+    )?;
     let output_str = text_converter.convert(&input_str);
 
     let (is_console_output, mut output) = open_output(output_file)?;

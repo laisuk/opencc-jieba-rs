@@ -607,6 +607,7 @@ dependencies = [
 name = "opencc-tool-common"
 version = "0.9.1"
 dependencies = [
+ "encoding_rs",
  "opencc-jieba-rs",
 ]
 
