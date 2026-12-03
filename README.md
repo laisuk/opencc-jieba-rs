@@ -1012,6 +1012,7 @@ release date marked `Unreleased` until the release is finalized.
 - See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) for bundled `OpenCC lexicons` (Apache-2.0),
   Jieba and the Zstandard decoder (MIT), and Fx hashing (MIT OR Apache-2.0).
 
-## Contributing
+## Feedback / Contributions
 
-Contributions are welcome! Please open issues or submit pull requests for improvements or bug fixes.
+- Issues, suggestions, and constructive feedback are welcome.
+- If you find this tool useful, please ⭐ star the repo or fork it.
