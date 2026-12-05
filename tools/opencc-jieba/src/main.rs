@@ -551,7 +551,7 @@ fn handle_segment(matches: &ArgMatches) -> Result<(), Box<dyn std::error::Error>
     let out_enc = matches.get_one::<String>("out_enc").unwrap();
     let hmm = !matches.get_flag("no_hmm");
 
-    validate_encoding(in_enc)?;
+    validate_input_encoding(in_enc)?;
     validate_output_encoding(out_enc)?;
     if let Some(input) = input_file {
         validate_input_file(input)?;
@@ -658,7 +658,7 @@ fn read_input(input: &mut dyn Read, is_console: bool) -> io::Result<Vec<u8>> {
 }
 
 fn decode_input(buffer: &[u8], enc: &str) -> io::Result<String> {
-    validate_encoding(enc)?;
+    validate_input_encoding(enc)?;
     if enc.eq_ignore_ascii_case("UTF-8") {
         return Ok(String::from_utf8_lossy(buffer).into_owned());
     }
@@ -766,7 +766,7 @@ fn validate_output_encoding(enc: &str) -> io::Result<()> {
     if resolve_utf16_endian(enc).is_some() {
         Ok(())
     } else {
-        validate_encoding(enc)
+        validate_input_encoding(enc)
     }
 }
 
@@ -836,8 +836,8 @@ fn validate_input_file<P: AsRef<Path>>(path: P) -> io::Result<()> {
     Ok(())
 }
 
-fn validate_encoding(enc: &str) -> io::Result<()> {
-    if enc.eq_ignore_ascii_case("UTF-8") || Encoding::for_label(enc.as_bytes()).is_some() {
+fn validate_input_encoding(enc: &str) -> io::Result<()> {
+    if Encoding::for_label(enc.as_bytes()).is_some() {
         Ok(())
     } else {
         Err(io::Error::new(
@@ -932,7 +932,7 @@ mod tests {
     #[test]
     fn validation_rejects_invalid_encoding_and_output_paths() {
         assert_eq!(
-            validate_encoding("definitely-not-an-encoding")
+            validate_input_encoding("definitely-not-an-encoding")
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::InvalidInput
