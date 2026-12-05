@@ -820,7 +820,7 @@ Options:
       --detofu                        Apply DeTofu fallback for CJK Extension B-I characters after conversion
   -q, --quiet                        Suppress input encoding detection messages
       --in-enc <encoding>             Input encoding (default: auto for files, UTF-8 for stdin)
-      --out-enc <encoding>            Encoding for output: UTF-8|GB2312|GBK|gb18030|BIG5 [default: UTF-8]
+      --out-enc <encoding>            Output encoding: UTF-8, UTF-16LE (Unicode), UTF-16BE, GB18030, GBK, GB2312, Big5, Shift-JIS, etc. (UTF-16 output includes BOM) [default: UTF-8]
   -h, --help                          Print help
 ```
 
@@ -842,8 +842,18 @@ Options:
   -n, --norm-compat            Normalize CJK Compatibility Ideographs before processing
   -E, --norm-compat-extended   Normalize extended Unicode compatibility forms before processing
       --in-enc <encoding>      Encoding for input: UTF-8|GB2312|GBK|gb18030|BIG5 [default: UTF-8]
-      --out-enc <encoding>     Encoding for output: UTF-8|GB2312|GBK|gb18030|BIG5 [default: UTF-8]
+      --out-enc <encoding>      Output encoding: UTF-8, UTF-16LE (Unicode), UTF-16BE, GB18030, GBK, GB2312, Big5, Shift-JIS, etc. (UTF-16 output includes BOM) [default: UTF-8]
   -h, --help                   Print help
+```
+
+For both `convert` and `segment`, `--out-enc` accepts `cp1200` and `Unicode`
+for UTF-16LE and `cp1201` and `UnicodeFFFE` for UTF-16BE. If a legacy
+encoding cannot represent a character, the CLI writes an HTML numeric
+character reference and warns on stderr.
+
+```bash
+opencc-jieba convert -c s2t -i input.txt -o converted.txt --out-enc UTF-16LE
+opencc-jieba segment -i input.txt -o segmented.txt --out-enc UTF-16BE
 ```
 
 ## Usage: `opencc-jieba office`

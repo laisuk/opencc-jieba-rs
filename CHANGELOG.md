@@ -34,6 +34,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - Shared validation, panic handling, and thread-local error reporting between the
   two C word-registration functions. Both signatures are preserved and the C ABI
   number remains 1.
+- CLI: optimized `--in-enc` and `--out-enc` for subcommand `convert` and `segment`.
 
 ### Performance
 

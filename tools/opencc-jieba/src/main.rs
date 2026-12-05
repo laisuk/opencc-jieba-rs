@@ -276,13 +276,20 @@ fn enc_args(convert: bool) -> Vec<Arg> {
         .long("in-enc")
         .value_name("encoding")
         .global(true);
+
     let input = if convert {
-        input.help("Input encoding (default: auto for files, UTF-8 for stdin)")
+        input.help(
+            "Input encoding: auto, UTF-8, UTF-16LE, UTF-16BE, \
+             UTF-32LE, UTF-32BE, GB18030, GBK, GB2312, Big5, \
+             Shift-JIS, etc. (default: auto for files, UTF-8 for stdin)",
+        )
     } else {
-        input
-            .default_value("UTF-8")
-            .help("Encoding for input: UTF-8|GB2312|GBK|gb18030|BIG5")
+        input.default_value("UTF-8").help(
+            "Input encoding: UTF-8, GB18030, GBK, GB2312, \
+                 Big5, Shift-JIS, etc.",
+        )
     };
+
     vec![
         input,
         Arg::new("out_enc")
@@ -290,7 +297,11 @@ fn enc_args(convert: bool) -> Vec<Arg> {
             .value_name("encoding")
             .default_value("UTF-8")
             .global(true)
-            .help("Encoding for output: UTF-8|GB2312|GBK|gb18030|BIG5"),
+            .help(
+                "Output encoding: UTF-8, UTF-16LE (Unicode), UTF-16BE, \
+                 GB18030, GBK, GB2312, Big5, Shift-JIS, etc. \
+                 (UTF-16 output includes BOM)",
+            ),
     ]
 }
 
@@ -302,7 +313,7 @@ fn handle_convert(matches: &ArgMatches) -> Result<(), Box<dyn std::error::Error>
     let out_enc = matches.get_one::<String>("out_enc").unwrap();
     let punctuation = matches.get_flag("punct");
 
-    validate_encoding(out_enc)?;
+    validate_output_encoding(out_enc)?;
     if let Some(input) = input_file {
         validate_input_file(input)?;
     }
@@ -541,7 +552,7 @@ fn handle_segment(matches: &ArgMatches) -> Result<(), Box<dyn std::error::Error>
     let hmm = !matches.get_flag("no_hmm");
 
     validate_encoding(in_enc)?;
-    validate_encoding(out_enc)?;
+    validate_output_encoding(out_enc)?;
     if let Some(input) = input_file {
         validate_input_file(input)?;
     }
@@ -683,10 +694,10 @@ fn open_output(output_file: Option<&String>) -> io::Result<(bool, Box<dyn Write>
 }
 
 fn encode_and_write_output(output_str: &str, enc: &str, output: &mut dyn Write) -> io::Result<()> {
-    validate_encoding(enc)?;
-    if enc.eq_ignore_ascii_case("UTF-8") {
-        output.write_all(output_str.as_bytes())?;
-        return Ok(());
+    // Native UTF-16 encoding with BOM.
+    if let Some(big_endian) = resolve_utf16_endian(enc) {
+        let encoded = encode_utf16_bytes(output_str, big_endian, true);
+        return output.write_all(&encoded);
     }
 
     let encoding = Encoding::for_label(enc.as_bytes()).ok_or_else(|| {
@@ -696,13 +707,72 @@ fn encode_and_write_output(output_str: &str, enc: &str, output: &mut dyn Write) 
         )
     })?;
 
-    let (encoded, _, _) = encoding.encode(output_str);
-    output.write_all(&encoded)?;
-    Ok(())
+    // Zero-transcoding UTF-8 fast path, including recognized aliases.
+    if encoding == encoding_rs::UTF_8 {
+        return output.write_all(output_str.as_bytes());
+    }
+
+    let (encoded, _, had_errors) = encoding.encode(output_str);
+
+    if had_errors {
+        eprintln!(
+            "Warning: Some characters could not be represented in {enc}; \
+             HTML numeric character references were emitted."
+        );
+    }
+
+    output.write_all(&encoded)
+}
+
+fn encode_utf16_bytes(text: &str, big_endian: bool, with_bom: bool) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(text.len().saturating_add(2));
+
+    if with_bom {
+        bytes.extend_from_slice(if big_endian {
+            &[0xFE, 0xFF]
+        } else {
+            &[0xFF, 0xFE]
+        });
+    }
+
+    for unit in text.encode_utf16() {
+        let encoded = if big_endian {
+            unit.to_be_bytes()
+        } else {
+            unit.to_le_bytes()
+        };
+
+        bytes.extend_from_slice(&encoded);
+    }
+
+    bytes
+}
+
+/// Returns the byte order for a recognized UTF-16 encoding label.
+/// Some(false) = little-endian, Some(true) = big-endian.
+fn resolve_utf16_endian(enc: &str) -> Option<bool> {
+    let label = enc.trim().to_ascii_lowercase().replace(['-', '_'], "");
+
+    match label.as_str() {
+        "utf16" | "utf16le" | "unicode" | "cp1200" | "1200" => Some(false),
+        "utf16be" | "unicodefffe" | "cp1201" | "1201" => Some(true),
+        _ if Encoding::for_label(enc.as_bytes()) == Some(encoding_rs::UTF_16LE) => Some(false),
+        _ if Encoding::for_label(enc.as_bytes()) == Some(encoding_rs::UTF_16BE) => Some(true),
+        _ => None,
+    }
+}
+
+fn validate_output_encoding(enc: &str) -> io::Result<()> {
+    if resolve_utf16_endian(enc).is_some() {
+        Ok(())
+    } else {
+        validate_encoding(enc)
+    }
 }
 
 fn should_remove_bom(in_enc: &str, out_enc: &str) -> bool {
-    in_enc.eq_ignore_ascii_case("UTF-8") && !out_enc.eq_ignore_ascii_case("UTF-8")
+    in_enc.eq_ignore_ascii_case("UTF-8")
+        && Encoding::for_label(out_enc.as_bytes()) != Some(encoding_rs::UTF_8)
 }
 
 fn remove_utf8_bom(input: &mut Vec<u8>) {
