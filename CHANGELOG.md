@@ -6,7 +6,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
-## \[0.9.1] - Unreleased
+## [0.9.1] - 2026-12-09
 
 ### Added
 
@@ -32,13 +32,16 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - Updated the Simplified-to-Traditional phrase dictionary and Taiwan vocabulary
   mappings in both directions, and rebuilt the bundled `OpenCC` dictionary.
 - Shared validation, panic handling, and thread-local error reporting between the
-  two C word-registration functions. Both signatures are preserved and the C ABI
-  number remains 1.
-- CLI: optimized `--in-enc` and `--out-enc` for subcommand `convert` and `segment`.
+  two C word-registration functions.
+- Optimized CLI input and output encoding handling (`--in-enc` and `--out-enc`)
+  for the `convert` and `segment` subcommands.
+- Relaxed the Rayon dependency requirement from `=1.10` to `1.10` to avoid
+  downstream dependency conflicts and allow compatible Rayon updates.
+- Removed the direct `rayon-core` dependency.
 
 ### Performance
 
-- Streamed Jieba words directly into the` OpenCC` conversion output buffer,
+- Streamed Jieba words directly into the `OpenCC` conversion output buffer,
   eliminating intermediate token vectors in both serial and parallel conversion.
 - Reused Unicode word lengths already computed by Jieba, avoiding redundant
   character counting during conversion.
@@ -56,12 +59,9 @@ This project adheres to [Semantic Versioning](https://semver.org/).
       by 13.0–14.4%.
 - Improved search-mode performance on a 28 KB connector-heavy identifier from
   approximately 3.81 ms to 0.38–0.41 ms (9.3–10.0× faster).
-- Retained the existing Trie lookahead distance of 3 and HMM emission path
+- Retained the existing trie lookahead distance of 3 and HMM emission path
   after alternative implementations demonstrated inconsistent performance
   gains or workload-specific regressions.
-- Preserved byte-for-byte baseline output equivalence across segmentation modes,
-  token offsets, POS tagging, custom dictionaries, runtime HMM models, and
-  serial and parallel conversion. Rust 1.75.0 compatibility is maintained.
 
 ### Fixed
 
@@ -70,9 +70,29 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   offsets, rejects reserved sequence compression mode bits, and allocates
   history lazily. It accepts Zstandard windows up to 128 MiB.
 
+### Documentation
+
+- Updated `MSRV-1.75.0-GUIDE.md` with dependency pinning guidance for Rust 1.75.0 users.
+- Refined public Rust API documentation and updated Cargo dependency examples
+  for v0.9.1.
+- Updated README installation instructions, feature documentation, dependency
+  notes, and package verification commands.
+
+### Compatibility
+
+- Preserved existing C API signatures and ABI 1 compatibility.
+- Preserved byte-for-byte baseline output equivalence across segmentation modes,
+  token offsets, POS tagging, custom dictionaries, runtime HMM models, and
+  serial and parallel conversion in optimization regression tests.
+- Retained Rust 2021 edition and the tested Rust 1.75.0 development baseline.
+- Preserved MSRV-compatible dependency versions in `Cargo.lock` and verified
+  compatibility through locked CI tests.
+- Modern Rust users can resolve newer compatible Rayon versions without
+  additional dependency pins.
+
 ---
 
-## \[0.9.0] - 2026-11-18
+## [0.9.0] - 2026-11-18
 
 Changes for the upcoming v0.9.0 release, accumulated since the v0.8.1 tag.
 The separately released C API revision 0.8.1.1 is recorded below.
