@@ -945,7 +945,12 @@ impl Jieba {
 
     /// Emit each word and its Unicode length while segmentation scratch is borrowed.
     /// The callback must not call a segmentation method on this thread.
-    pub(crate) fn cut_words(&self, sentence: &str, hmm: bool, mut emit: impl FnMut(&str, usize)) {
+    pub(crate) fn cut_words<'a>(
+        &self,
+        sentence: &'a str,
+        hmm: bool,
+        mut emit: impl FnMut(&'a str, usize),
+    ) {
         self.cut_each(sentence, hmm, |token, _, _| {
             emit(token.word, token.end - token.start);
         });
@@ -1174,6 +1179,16 @@ impl Jieba {
                 byte_end: token.byte_end,
             });
         });
+    }
+
+    /// Tag an emitted word using the same dictionary match or OOV guess as
+    /// `tag_each`. This lookup does not borrow segmentation scratch.
+    #[cfg(feature = "keywords")]
+    pub(crate) fn tag_of(&self, word: &str) -> &str {
+        match self.trie.get(word) {
+            Some(id) => &self.tags[self.records[id as usize].tag as usize],
+            None => self.guess_tag(word),
+        }
     }
 
     /// Guess the POS tag for an OOV word.

@@ -66,6 +66,41 @@ is not an exhaustive attribution of which changes originated locally.
   Direct `load_dict` still reads omitted frequencies as zero. The parent
   file loader requires an explicit frequency, and `add_word(word, None, tag)`
   still calls `suggest_freq`.
+- [a66a323f6a](https://github.com/messense/jieba-rs/commit/a66a323f6a):
+  TF-IDF and TextRank stream words through the existing `cut_words` adapter
+  and return before segmentation for a zero result limit. The POS filter
+  triggers one lookup per distinct eligible word, including rejected words.
+  Without a POS filter, only the selected results are tagged. Word lookup
+  uses the existing trie and POS guesser and can run inside a streaming
+  callback without reentering segmentation. For tokens emitted inside a
+  matched block, the sparse DAG contains the same exact-span entries as
+  the trie, including zero-frequency records. Outside such a block,
+  `tag_each` already uses the trie directly. TextRank keeps rejected
+  tokens' positions in its co-occurrence window.
+
+The keyword comparison against the post-route-fix baseline (`90167d0`)
+matched 432 ordered result vectors, including tags and exact `f64` weight
+bits. The matrix covered both extractors, HMM on and off, empty, selective
+and rejecting POS filters, four result limits including zero, and
+Simplified, Traditional and mixed text with repeated and unknown words.
+It used the embedded lexicon, a custom overlay and an empty lexicon.
+
+The existing `benchmarks/jieba_baseline.rs` harness measured the following
+core extraction medians in microseconds per call on Windows with Rust
+1.75.0 release builds and `RAYON_NUM_THREADS=1`. The before build included
+the route fix. The harness uses HMM off and no POS filter for these rows.
+
+| Fixture | TF-IDF before → after | TextRank before → after |
+| --- | ---: | ---: |
+| Simplified long | 257.11 → 238.70 | 281.05 → 300.56 |
+| Traditional long | 249.59 → 228.47 | 302.81 → 277.32 |
+| Mixed long | 337.36 → 330.72 | 393.48 → 339.06 |
+| Mixed short | 2.78 → 2.55 | 4.99 → 5.57 |
+| Mixed short, top-k zero | 1.67 → 0.003 | 2.52 → 0.003 |
+
+Allocation bytes stayed the same for these nonzero-limit rows. The
+zero-limit rows allocated zero bytes after the change. The timings are
+single-run comparisons of seven-batch medians and vary by fixture.
 
 ## Segmentation performance
 

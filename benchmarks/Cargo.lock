@@ -71,11 +71,10 @@ dependencies = [
 
 [[package]]
 name = "opencc-jieba-rs"
-version = "0.9.1"
+version = "0.9.2-pre"
 dependencies = [
  "bytecount",
  "rayon",
- "rayon-core",
  "regex",
  "serde",
  "serde_json",

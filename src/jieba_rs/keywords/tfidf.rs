@@ -172,20 +172,24 @@ impl KeywordExtract for TfIdf {
         top_k: usize,
         allowed_pos: &[&str],
     ) -> Vec<Keyword> {
-        // A handful of tags at most, so a scan beats building a set.
-        let allowed = |tag: &str| allowed_pos.is_empty() || allowed_pos.contains(&tag);
+        if top_k == 0 {
+            return Vec::new();
+        }
 
-        // Per word: its frequency and the tag of its first occurrence,
-        // counted as the tags come rather than from a materialized list.
+        // Count eligible tokens before looking up their tags.
         let mut term_freq: HashMap<&str, (u64, &str)> = HashMap::default();
-        jieba.tag_each(sentence, self.config.use_hmm(), |t| {
-            if allowed(t.tag) && self.config.is_keyword(t.word) {
-                term_freq.entry(t.word).or_insert((0, t.tag)).0 += 1;
+        jieba.cut_words(sentence, self.config.use_hmm(), |word, _| {
+            if self.config.is_keyword(word) {
+                term_freq.entry(word).or_insert((0, "")).0 += 1;
             }
         });
 
-        if top_k == 0 {
-            return Vec::new();
+        let filter_pos = !allowed_pos.is_empty();
+        if filter_pos {
+            term_freq.retain(|word, (_, tag)| {
+                *tag = jieba.tag_of(word);
+                allowed_pos.contains(tag)
+            });
         }
 
         let total: u64 = term_freq.values().map(|(tf, _)| tf).sum();
@@ -212,10 +216,15 @@ impl KeywordExtract for TfIdf {
 
         let mut res = Vec::with_capacity(heap.len());
         while let Some(w) = heap.pop() {
+            let tag = if filter_pos {
+                term_freq[w.word].1
+            } else {
+                jieba.tag_of(w.word)
+            };
             res.push(Keyword {
                 keyword: String::from(w.word),
                 weight: w.tfidf.into_inner(),
-                tag: String::from(term_freq.get(w.word).map_or("", |(_, tag)| tag)),
+                tag: String::from(tag),
             });
         }
 

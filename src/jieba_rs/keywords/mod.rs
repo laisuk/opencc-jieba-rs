@@ -189,6 +189,82 @@ pub trait KeywordExtract {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::{textrank::TextRank, tfidf::TfIdf};
+
+    #[test]
+    fn deferred_tags_match_streamed_tags() {
+        let lexicon = "南京 100 custom\nAPI-foo 50 connector\nWES 40 latin\n龘 0 zero\n";
+        let jieba = Jieba::with_dict(&mut lexicon.as_bytes()).unwrap();
+        let sentence = "南京 小明硕士毕业于中国科学院 API-foo WES-5.4.5 龘 42 API-foo";
+        for hmm in [false, true] {
+            let eager = jieba.tag(sentence, hmm);
+            let mut deferred = Vec::new();
+            jieba.cut_words(sentence, hmm, |word, _| {
+                deferred.push((word, jieba.tag_of(word)));
+            });
+            assert_eq!(
+                deferred,
+                eager
+                    .iter()
+                    .map(|tag| (tag.word, tag.tag))
+                    .collect::<Vec<_>>()
+            );
+            assert!(deferred.contains(&("南京", "custom")));
+            assert!(deferred.contains(&("龘", "zero")));
+            if hmm {
+                assert!(deferred.iter().any(|&(word, _)| word == "硕士"));
+                assert!(deferred.contains(&("API-foo", "connector")));
+            }
+        }
+    }
+
+    #[test]
+    fn zero_top_k_returns_without_segmenting() {
+        let jieba = Jieba::empty();
+        let tfidf = TfIdf::new(None::<&mut &[u8]>, KeywordExtractConfig::default());
+        let textrank = TextRank::default();
+        // A second segmentation here would try to borrow the same scratch.
+        jieba.cut_words("南京", false, |_, _| {
+            for extractor in [&tfidf as &dyn KeywordExtract, &textrank] {
+                for filter in [&[][..], &["n"][..]] {
+                    assert!(extractor
+                        .extract_keywords(&jieba, "南京", 0, filter)
+                        .is_empty());
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn pos_filter_preserves_tfidf_totals_and_textrank_window_positions() {
+        let lexicon = "南京 10 n\n北京 10 ns\n广州 10 n\n的 10 u\n";
+        let jieba = Jieba::with_dict(&mut lexicon.as_bytes()).unwrap();
+        let mut idf = "南京 3\n北京 3\n广州 3\n".as_bytes();
+        let tfidf = TfIdf::new(Some(&mut idf), KeywordExtractConfig::default());
+        let textrank = TextRank::new(2, KeywordExtractConfig::default());
+
+        let weighted_words = |keywords: Vec<Keyword>| {
+            keywords
+                .into_iter()
+                .map(|kw| (kw.keyword, kw.tag, kw.weight))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            weighted_words(tfidf.extract_keywords(&jieba, "南京南京的北京广州", 10, &["n"])),
+            [
+                ("南京".into(), "n".into(), 2.0),
+                ("广州".into(), "n".into(), 1.0)
+            ]
+        );
+        let disconnected = (1.0_f64 - 0.85) * 1e10;
+        assert_eq!(
+            weighted_words(textrank.extract_keywords(&jieba, "南京的北京的广州", 10, &["n"])),
+            [
+                ("南京".into(), "n".into(), disconnected),
+                ("广州".into(), "n".into(), disconnected)
+            ]
+        );
+    }
 
     #[test]
     fn defaults_share_stop_words_and_custom_builders_stay_independent() {

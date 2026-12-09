@@ -123,27 +123,35 @@ impl KeywordExtract for TextRank {
         top_k: usize,
         allowed_pos: &[&str],
     ) -> Vec<Keyword> {
-        // A handful of tags at most, so a scan beats building a set.
-        let allowed = |tag: &str| allowed_pos.is_empty() || allowed_pos.contains(&tag);
+        if top_k == 0 {
+            return Vec::new();
+        }
+        let filter_pos = !allowed_pos.is_empty();
 
         // Sized for the roughly one token per four bytes that Chinese text
         // segments into, about half of them candidates.
         let tokens_guess = sentence.len() / 4;
+        // Cache rejected words using a sentinel to keep ids one machine word.
+        const REJECTED: usize = usize::MAX;
         let mut word2id: HashMap<&str, usize> =
             HashMap::with_capacity_and_hasher(tokens_guess / 2, crate::rustc_hash::FxBuildHasher);
-        // Each candidate word with the tag of its first occurrence, by id.
+        // In candidate order, with tags filled in only for a POS filter.
         let mut unique_words: Vec<(&str, &str)> = Vec::with_capacity(tokens_guess / 2);
-        // Per token, the id of its word if the token is a candidate. Tokens
-        // that are not keep their position, so the window is over the
-        // original token positions.
+        // Keep one slot per original token so the window counts rejected
+        // tokens as well as candidates.
         let mut candidate_ids: Vec<Option<usize>> = Vec::with_capacity(tokens_guess);
-        jieba.tag_each(sentence, self.config.use_hmm(), |t| {
-            let id = if allowed(t.tag) && self.config.is_keyword(t.word) {
-                let next_id = unique_words.len();
-                Some(*word2id.entry(t.word).or_insert_with(|| {
-                    unique_words.push((t.word, t.tag));
-                    next_id
-                }))
+        jieba.cut_words(sentence, self.config.use_hmm(), |word, _| {
+            let id = if self.config.is_keyword(word) {
+                let id = *word2id.entry(word).or_insert_with(|| {
+                    let tag = if filter_pos { jieba.tag_of(word) } else { "" };
+                    if filter_pos && !allowed_pos.contains(&tag) {
+                        return REJECTED;
+                    }
+                    let id = unique_words.len();
+                    unique_words.push((word, tag));
+                    id
+                });
+                (id != REJECTED).then_some(id)
             } else {
                 None
             };
@@ -159,10 +167,6 @@ impl KeywordExtract for TextRank {
                 let entry = cooccurence.entry((u, v)).or_insert(0);
                 *entry += 1;
             }
-        }
-
-        if top_k == 0 {
-            return Vec::new();
         }
 
         let edges: Vec<(usize, usize, Weight)> = cooccurence
@@ -192,6 +196,7 @@ impl KeywordExtract for TextRank {
         let mut res = Vec::with_capacity(heap.len());
         while let Some(w) = heap.pop() {
             let (word, tag) = unique_words[w.word_id];
+            let tag = if filter_pos { tag } else { jieba.tag_of(word) };
             res.push(Keyword {
                 keyword: word.to_string(),
                 weight: w.rank.into_inner(),
