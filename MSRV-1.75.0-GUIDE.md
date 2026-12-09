@@ -1,6 +1,6 @@
 # Rust 1.75.0 compatibility guide
 
-This guide applies to the v0.9.0 source tree. Rust **1.75.0** compatibility is the
+This guide applies to the v0.9.1 source tree. Rust **1.75.0** compatibility is the
 development and test baseline for the edition 2021 `opencc-jieba-rs` library.
 The manifest deliberately omits `rust-version`. The maintainer's ignored local
 `rust-toolchain.toml` selects Rust 1.75.0 for IDE integration and local build/test
@@ -72,15 +72,35 @@ own dependency declaration sets `default-features = false`.
 
 ## Dependency resolution for downstream applications
 
-The library directly pins `rayon` to **1.10.0** and `rayon-core` to **1.12.1** for
-Rust 1.75 compatibility. No additional downstream Rayon pin is needed for this
-library. Other dependency requirements permit compatible updates, so a future
-fresh resolution can differ from the graph tested in this repository.
+Starting with v0.9.1, the library declares `rayon = "1.10"` rather than an
+exact version pin and no longer declares `rayon-core` directly. This allows
+compatible Rayon updates and avoids conflicts with other libraries requiring
+newer Rayon versions. Users of modern Rust toolchains do not need additional
+Rayon pins for this library.
 
-Applications should retain their own `Cargo.lock` and verify it with Rust 1.75.0.
-The repository's lockfile does not control a downstream application's dependency
-resolution. Library maintainers should test dependency updates on the MSRV before
-committing a new lockfile.
+### Rust 1.75.0 users only
+
+Fresh dependency resolution may select newer Rayon or Rayon Core releases that
+require a newer compiler. If needed, add the following compatibility pins to
+your application's `Cargo.toml`:
+
+```toml
+[dependencies]
+opencc-jieba-rs = "0.9.1"
+rayon = "=1.10.0"
+rayon-core = "=1.12.1"
+```
+
+Both pins matter: Rayon 1.10.0 can otherwise resolve a newer compatible
+`rayon-core` release. These pins address Rayon compatibility only; other
+resolved dependencies must also support Rust 1.75.0. If another dependency
+requires a newer Rayon version, the application must resolve that conflict
+or use a newer toolchain.
+
+Applications targeting Rust 1.75.0 should retain their own compatible
+`Cargo.lock` and verify it with Rust 1.75.0. The repository's lockfile does not
+control a downstream application's dependency resolution. Library maintainers
+should test dependency updates on the MSRV before committing a new lockfile.
 
 If an existing application fails to build, inspect the package and dependency path
 reported by Cargo rather than restoring the obsolete `core2` patch:
@@ -100,7 +120,7 @@ keep the lockfile compatible with the oldest toolchain you support.
 
 ## Repository checks and policy scope
 
-The [Build and Test workflow](https://github.com/laisuk/opencc-jieba-rs/blob/v0.9.0/.github/workflows/rust_build_test.yml)
+The [Build and Test workflow](https://github.com/laisuk/opencc-jieba-rs/blob/v0.9.1/.github/workflows/rust_build_test.yml)
 installs Rust
 1.75.0 and tests the locked workspace with all features. Push runs cover libraries,
 binaries, integration tests, and examples; pull-request and manual runs also include
