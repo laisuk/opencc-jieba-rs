@@ -7,6 +7,7 @@
 // or modifying library code. The package build.rs supplies the same HMM tables.
 #[path = "../src/jieba_rs/mod.rs"]
 mod jieba_rs;
+mod pos_inference_bench;
 #[path = "../src/rustc_hash/mod.rs"]
 mod rustc_hash;
 #[path = "../src/zstd/mod.rs"]
@@ -179,6 +180,9 @@ fn cold() {
 
 fn main() {
     if let Some(mode) = std::env::args().nth(1) {
+        if pos_inference_bench::run(&mode) {
+            return;
+        }
         if mode == "--review-connector-scaling" {
             review_connector_scaling();
             return;

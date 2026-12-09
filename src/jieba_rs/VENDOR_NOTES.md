@@ -102,6 +102,70 @@ Allocation bytes stayed the same for these nonzero-limit rows. The
 zero-limit rows allocated zero bytes after the change. The timings are
 single-run comparisons of seven-batch medians and vary by fixture.
 
+### Unknown-word POS cache evaluation
+
+We evaluated the thread-local Fx cache for unknown-word POS inference in
+[228f123f16](https://github.com/messense/jieba-rs/commit/228f123f16)
+and declined to adopt it. The implementation continues to infer POS
+directly for unknown words, and both earlier selective backports remain
+in place.
+
+The initial evaluation kept the upstream 8,192-entry cap and cached single
+characters. It retained 565,113 additional allocator-requested bytes on a
+thread filled with short keys. Warm repeated HMM tagging was 8.8× faster,
+while unique single-character tagging took 42–43% longer. The local POS
+model already has a fast single-character path. The tuned experiment
+cached words of at least two Unicode scalars and at most 32 UTF-8 bytes.
+It cleared its keys on the first eligible miss at 2,048 entries and
+reused the buckets. Dictionary tags and ASCII heuristics took precedence,
+so dictionary updates could not invalidate cached built-in model results.
+
+The evaluation compared Windows x64 Rust 1.75.0 release builds against
+`6616c87`. Steady-state figures are the median of three run medians,
+each based on seven batches. The builds alternated between runs. The cold
+cases used a fresh process for each model-cold sample or a fresh thread
+with the shared model already loaded for each cache-cold sample.
+
+| Workload | Baseline, µs | Tuned, µs |
+| --- | ---: | ---: |
+| Model and cache cold | 26,320.20 | 26,248.00 |
+| Model warm, cache empty | 13.00 | 15.10 |
+| Repeated unknown words, HMM off | 43.83 | 57.67 |
+| Repeated unknown words, HMM on | 376.32 | 51.88 |
+| 10,000 unique single characters, HMM off | 1,098.95 | 1,083.65 |
+| 10,000 unique single characters, HMM on | 940.39 | 993.88 |
+| 10,000 unique two-character words, direct POS inference | 97.11 | 555.92 |
+
+For Simplified, Traditional and mixed fixtures, ordinary segmentation
+changed by −0.3% to +1.1% in elapsed time. Serial conversion changed by
+−2.5% to +1.5%, and four-worker conversion changed by −5.9% to −0.2%.
+With the default HMM-off keyword settings, TF-IDF changed by +0.4% to
++3.2% with no POS filter and −0.2% to +2.9% with a filter. TextRank
+changed by +0.8% to +4.2% with no filter and −5.9% to +0.3% with a filter.
+The keyword measurements showed no consistent speedup.
+
+Filling the tuned cache with six-byte keys requested 282,514 additional
+bytes in 2,057 allocations and retained 147,318 additional bytes on a
+thread with warm inference scratch. Continuing through 8,192 distinct
+keys retained the same number of bytes. The key payload was capped at
+64 KiB and the full table and maximum-length keys together request about
+196 KiB per thread on that build, excluding allocator overhead.
+
+The 432 keyword vectors matched the baseline exactly, including weight
+bits, and the release snapshot matched for tagging, segmentation and
+conversion. The gain for repeated HMM-enabled tagging did not justify
+the cost on HMM-disabled tagging and compound misses, the retained
+per-thread allocation, or the lack of a consistent keyword speedup.
+
+The standalone benchmark retains the tagging, direct POS inference,
+keyword, segmentation, and conversion workloads. The memory figures above
+came from temporary instrumentation used during the cache experiments.
+Run the retained workloads from the repository root with:
+
+```sh
+cargo +1.75.0 run --locked --release --manifest-path benchmarks/Cargo.toml --bin jieba_baseline -- --pos-review
+```
+
 ## Segmentation performance
 
 - `cut_for_search()` advances UTF-8 byte offsets and Unicode scalar offsets
