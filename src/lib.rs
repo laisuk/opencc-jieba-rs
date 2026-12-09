@@ -203,7 +203,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! opencc-jieba-rs = { version = "0.9.0", default-features = false }
+//! opencc-jieba-rs = { version = "0.9.1", default-features = false }
 //! ```
 //!
 //! Segmentation, POS tagging (`jieba_tag()`), user dictionaries, OpenCC conversion,
@@ -256,7 +256,7 @@
 //! **1.75.0**. No `rust-version` requirement is imposed on crate consumers;
 //! older compilers may work but are not verified. Dependency resolution can
 //! impose its own compiler requirements. See the
-//! [MSRV guide](https://github.com/laisuk/opencc-jieba-rs/blob/v0.9.0/MSRV-1.75.0-GUIDE.md)
+//! [MSRV guide](https://github.com/laisuk/opencc-jieba-rs/blob/v0.9.1/MSRV-1.75.0-GUIDE.md)
 //! for dependency-lockfile and native compression requirements.
 //!
 //! ## Segmentation and keywords
