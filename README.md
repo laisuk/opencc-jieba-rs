@@ -40,13 +40,13 @@ To add this crate to your project:
 cargo add opencc-jieba-rs
 ```
 
-The examples below target the upcoming v0.9.0 release. Until it is published,
-`cargo add` installs the latest published version; use a local checkout to try v0.9.0.
+The examples below target v0.9.1. Before publication, use a local checkout to
+try the release candidate; `cargo add` installs the latest published version.
 
-After release, add the following line to your `Cargo.toml`:
+For v0.9.1, use the following dependency declaration in `Cargo.toml`:
 
 ```toml
-opencc-jieba-rs = "0.9.0"
+opencc-jieba-rs = "0.9.1"
 ```
 
 Use `opencc-jieba-rs` as a library:
@@ -122,7 +122,7 @@ To omit those APIs and the embedded IDF dictionary, use:
 
 ```toml
 [dependencies]
-opencc-jieba-rs = { version = "0.9.0", default-features = false }
+opencc-jieba-rs = { version = "0.9.1", default-features = false }
 ```
 
 Segmentation, POS tagging (`jieba_tag()`), user dictionaries, O`penCC` conversion,
@@ -368,7 +368,7 @@ The optional `dictionary-build` feature enables native `zstd` for pack compressi
 For pack-generation APIs in a Rust build tool, enable the feature explicitly:
 
 ```toml
-opencc-jieba-rs = { version = "0.9.0", features = ["dictionary-build"] }
+opencc-jieba-rs = { version = "0.9.1", features = ["dictionary-build"] }
 ```
 
 `dictionary_build` reads plaintext sources from `./dicts` in the working directory. Those source dictionaries are not
@@ -964,8 +964,9 @@ No external dictionary files are needed for ordinary conversion or segmentation.
 
 - Jieba, the runtime Zstandard decoder, and Fx hashing are maintained as private vendored modules.
   There is no external `jieba-rs` dependency. See the bundled maintenance notes and third-party notices.
-- `rayon` and `rayon-core` are pinned for Rust 1.75 compatibility. Keep `Cargo.lock` when
-  reproducing repository builds; other dependency requirements permit compatible updates.
+- The library allows compatible Rayon updates (`rayon = "1.10"`) and does not directly
+  depend on `rayon-core`. Rust 1.75.0 applications may need to pin both crates
+  themselves; see the compatibility guide. Keep `Cargo.lock` for reproducible builds.
 
 > Rust compatibility: edition **2021**, developed and tested with **Rust 1.75.0**.
 > No `rust-version` requirement is imposed on crate consumers. Older
@@ -973,7 +974,7 @@ No external dictionary files are needed for ordinary conversion or segmentation.
 > Omitting a minimum version does not guarantee compatibility below 1.75.0.
 >
 > For older toolchains, see:
-> [Rust 1.75.0 compatibility guide](https://github.com/laisuk/opencc-jieba-rs/blob/v0.9.0/MSRV-1.75.0-GUIDE.md)
+> [Rust 1.75.0 compatibility guide](https://github.com/laisuk/opencc-jieba-rs/blob/v0.9.1/MSRV-1.75.0-GUIDE.md)
 
 ---
 
@@ -988,8 +989,8 @@ cargo test --locked -p opencc-jieba-rs --no-default-features --doc
 cargo doc --locked -p opencc-jieba-rs --no-deps --all-features
 cargo doc --locked -p opencc-jieba-rs --no-deps --no-default-features
 cargo package --locked -p opencc-jieba-rs --allow-dirty
-cargo test --locked --all-features --manifest-path target/package/opencc-jieba-rs-0.9.0/Cargo.toml
-cargo test --locked --no-default-features --manifest-path target/package/opencc-jieba-rs-0.9.0/Cargo.toml
+cargo test --locked --all-features --manifest-path target/package/opencc-jieba-rs-0.9.1/Cargo.toml
+cargo test --locked --no-default-features --manifest-path target/package/opencc-jieba-rs-0.9.1/Cargo.toml
 ```
 
 For documentation review, set `RUSTDOCFLAGS="-D warnings"` in your shell. Package verification
@@ -1005,7 +1006,7 @@ and documentation tests explicitly so they do not compile keyword-dependent benc
 Use a clean, reviewed tree for the final release
 and rerun `cargo package` without `--allow-dirty`.
 
-Before publishing v0.9.0, resolve the outstanding source and linguistic-data provenance questions in
+Before publishing v0.9.1, review and resolve the outstanding source and linguistic-data provenance questions in
 the [Jieba maintenance notes](src/jieba_rs/VENDOR_NOTES.md#licenses-attribution-and-unresolved-release-questions).
 Passing build and package checks does not resolve those attribution questions. Keep the changelog's
 release date marked `Unreleased` until the release is finalized.
