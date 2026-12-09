@@ -29,13 +29,14 @@ mod hmm;
 #[cfg(feature = "keywords")]
 mod keywords;
 mod posseg;
-mod sparse_dag;
 mod trie;
 
 // Jieba::new and `OpenCC` share the parent's embedded Hans/Hant dictionary.
 
-use sparse_dag::{StaticSparseDAG, NO_MATCH};
 use trie::CharTrie;
+
+/// Word id sentinel for an emitted token that needs a dictionary lookup.
+const NO_MATCH: i32 = i32::MIN;
 
 /// One step of the best segmentation of a block.
 #[derive(Clone, Copy)]
@@ -49,11 +50,9 @@ struct RouteEntry {
     word_id: i32,
 }
 
-/// Where a token sits in the dictionary block it was cut from, so a caller
-/// can consult the block's dictionary matches instead of looking words up
-/// again.
+/// Where a token sits in its block, giving callers decoded characters and
+/// byte offsets for exact dictionary lookups.
 struct BlockRef<'b> {
-    dag: &'b StaticSparseDAG,
     chars: &'b [(u32, char)],
     /// Index in `chars` of the token's first character.
     start: usize,
@@ -73,7 +72,6 @@ fn output_capacity(sentence: &str) -> usize {
 #[derive(Default)]
 struct Scratch {
     route: Vec<RouteEntry>,
-    dag: StaticSparseDAG,
     /// The characters of the block being segmented: byte offset within the
     /// block and value. Decoded once by the splitter and used by every
     /// later pass.
@@ -97,7 +95,6 @@ impl Scratch {
     fn release_if_huge(&mut self) {
         release_if_huge(&mut self.route, SCRATCH_BUDGET);
         release_if_huge(&mut self.chars, SCRATCH_BUDGET);
-        self.dag.release_if_huge();
         self.hmm.release_if_huge();
     }
 }
@@ -578,9 +575,9 @@ impl Jieba {
             .map_or(block.len(), |&(offset, _)| offset as usize)
     }
 
-    /// Find the best segmentation of a block along `dag`, leaving in `route`
-    /// the step to take from every character.
-    fn calc(&self, chars: &[(u32, char)], dag: &StaticSparseDAG, route: &mut Vec<RouteEntry>) {
+    /// Score Trie matches from the last position to the first so each match
+    /// leads to a suffix whose best route is already known.
+    fn calc(&self, chars: &[(u32, char)], route: &mut Vec<RouteEntry>) {
         let n = chars.len();
 
         // Every entry read below is either written first (the loop runs from
@@ -600,15 +597,14 @@ impl Jieba {
         let logtotal = self.log_total.max(0.0);
         let log1 = 0.0f64 - logtotal; // ln(1) - logtotal, precomputed for freq=1 case
         for idx in (0..n).rev() {
+            if let Some(ahead) = idx.checked_sub(trie::LOOKAHEAD) {
+                self.trie.prefetch_second_step(chars, ahead);
+            }
             let mut best: Option<RouteEntry> = None;
-            for (end, word_id) in dag.iter_edges(idx) {
-                let log_freq = if word_id != NO_MATCH {
-                    self.log_freqs[word_id as usize]
-                } else {
-                    0.0 // ln(1)
-                };
+            self.trie.for_each_prefix_at(chars, idx, |end, word_id| {
+                let log_freq = self.log_freqs[word_id as usize];
                 if log_freq == f64::NEG_INFINITY {
-                    continue;
+                    return;
                 }
                 let prob = log_freq - logtotal + route[end].prob;
 
@@ -619,7 +615,7 @@ impl Jieba {
                 } else {
                     best = Some(RouteEntry { prob, end, word_id });
                 }
-            }
+            });
 
             route[idx] = best.unwrap_or_else(|| RouteEntry {
                 prob: log1 + route[idx + 1].prob,
@@ -627,14 +623,6 @@ impl Jieba {
                 word_id: NO_MATCH,
             });
         }
-    }
-
-    fn dag(&self, chars: &[(u32, char)], dag: &mut StaticSparseDAG) {
-        self.trie
-            .for_each_prefix_at_every_char(chars, |char_idx, end, word_id| {
-                dag.push_edge(char_idx, end, word_id)
-            });
-        dag.finish(chars.len());
     }
 
     /// Push every dictionary word of `block` as a token, in position order.
@@ -647,8 +635,7 @@ impl Jieba {
         tokens: &mut Vec<Token<'a>>,
     ) {
         // The trie walk visits the words in output order, so the tokens
-        // come straight from it; nothing else reads this block's matches,
-        // so no DAG is built.
+        // come straight from it.
         let byte_offset_in_sentence = block.as_ptr() as usize - base;
         self.trie
             .for_each_prefix_at_every_char(chars, |idx, end, _| {
@@ -673,11 +660,10 @@ impl Jieba {
         x: usize,
         y: usize,
         word_id: i32,
-        dag: &StaticSparseDAG,
-        words: &mut impl FnMut(&'a str, i32, usize, usize, &StaticSparseDAG),
+        words: &mut impl FnMut(&'a str, i32, usize, usize),
     ) {
         let word = &block[Self::byte_at(block, chars, x)..Self::byte_at(block, chars, y)];
-        words(word, word_id, y - x, x, dag);
+        words(word, word_id, y - x, x);
     }
 
     /// Segment `block` and emit its words. What the best route leaves as
@@ -687,13 +673,11 @@ impl Jieba {
         &self,
         block: &'a str,
         chars: &[(u32, char)],
-        words: &mut impl FnMut(&'a str, i32, usize, usize, &StaticSparseDAG),
+        words: &mut impl FnMut(&'a str, i32, usize, usize),
         route: &mut Vec<RouteEntry>,
-        dag: &mut StaticSparseDAG,
         hmm_context: &mut hmm::HmmContext,
     ) {
-        self.dag(chars, dag);
-        self.calc(chars, dag, route);
+        self.calc(chars, route);
         let n = chars.len();
         let mut x = 0;
         let mut left: Option<usize> = None;
@@ -709,19 +693,17 @@ impl Jieba {
                 }
             } else {
                 if let Some(start) = left {
-                    self.cut_run::<HMM>(block, chars, route, start, x, dag, words, hmm_context);
+                    self.cut_run::<HMM>(block, chars, route, start, x, words, hmm_context);
                     left = None;
                 }
-                Self::emit_span(block, chars, x, y, word_id, dag, words);
+                Self::emit_span(block, chars, x, y, word_id, words);
             }
             x = y;
         }
 
         if let Some(start) = left {
-            self.cut_run::<HMM>(block, chars, route, start, n, dag, words, hmm_context);
+            self.cut_run::<HMM>(block, chars, route, start, n, words, hmm_context);
         }
-
-        dag.clear();
     }
 
     /// Emit the run of single characters the route left unjoined at
@@ -737,25 +719,23 @@ impl Jieba {
         route: &[RouteEntry],
         x: usize,
         y: usize,
-        dag: &StaticSparseDAG,
-        words: &mut impl FnMut(&'a str, i32, usize, usize, &StaticSparseDAG),
+        words: &mut impl FnMut(&'a str, i32, usize, usize),
         hmm_context: &mut hmm::HmmContext,
     ) {
         if HMM {
-            self.cut_unjoined_run(block, chars, route, x, y, dag, words, hmm_context);
+            self.cut_unjoined_run(block, chars, route, x, y, words, hmm_context);
         } else {
             let id = if y - x == 1 {
                 route[x].word_id
             } else {
                 NO_MATCH
             };
-            Self::emit_span(block, chars, x, y, id, dag, words);
+            Self::emit_span(block, chars, x, y, id, words);
         }
     }
 
-    /// Emit the run of single characters the route left unjoined at
-    /// characters `x..y` of `block`: as one word if it is in the
-    /// dictionary, through the HMM if not.
+    /// For a multi-character run left unjoined by the route, use the HMM
+    /// only if the whole run is absent from the dictionary.
     #[inline]
     #[allow(clippy::too_many_arguments)]
     fn cut_unjoined_run<'a>(
@@ -765,16 +745,19 @@ impl Jieba {
         route: &[RouteEntry],
         x: usize,
         y: usize,
-        dag: &StaticSparseDAG,
-        words: &mut impl FnMut(&'a str, i32, usize, usize, &StaticSparseDAG),
+        words: &mut impl FnMut(&'a str, i32, usize, usize),
         hmm_context: &mut hmm::HmmContext,
     ) {
         if y - x == 1 {
-            Self::emit_span(block, chars, x, y, route[x].word_id, dag, words);
+            Self::emit_span(block, chars, x, y, route[x].word_id, words);
             return;
         }
-        if dag.word_at(x, y).is_none() {
-            self.hmm_cut(block, chars, x, y, dag, words, hmm_context);
+        if self
+            .trie
+            .get_chars(chars[x..y].iter().map(|&(_, c)| c))
+            .is_none()
+        {
+            self.hmm_cut(block, chars, x, y, words, hmm_context);
         } else {
             // Each character is a route step of its own, so its id is known.
             let mut x = x;
@@ -782,7 +765,7 @@ impl Jieba {
                 let RouteEntry {
                     end: next, word_id, ..
                 } = route[x];
-                Self::emit_span(block, chars, x, next, word_id, dag, words);
+                Self::emit_span(block, chars, x, next, word_id, words);
                 x = next;
             }
         }
@@ -797,15 +780,14 @@ impl Jieba {
         chars: &[(u32, char)],
         x: usize,
         y: usize,
-        dag: &StaticSparseDAG,
-        words: &mut impl FnMut(&'a str, i32, usize, usize, &StaticSparseDAG),
+        words: &mut impl FnMut(&'a str, i32, usize, usize),
         hmm_context: &mut hmm::HmmContext,
     ) {
         let run = &chars[x..y];
         let mut x = x;
         let mut words = |word: &'a str| {
             let count = char_count(word);
-            words(word, NO_MATCH, count, x, dag);
+            words(word, NO_MATCH, count, x);
             x += count;
         };
         if let Some(ref model) = self.hmm_model {
@@ -847,7 +829,7 @@ impl Jieba {
 
     /// Segment `sentence` and hand each token to `emit` in order, along with
     /// its dictionary id when the segmentation looked the word up
-    /// (`NO_MATCH` otherwise, which does not mean the word is unknown) and;
+    /// (`NO_MATCH` otherwise, which does not mean the word is unknown) and,
     /// for a token cut from a dictionary block, where it sits in that block.
     fn cut_each<'a>(
         &self,
@@ -862,7 +844,6 @@ impl Jieba {
             let mut scratch = scratch.borrow_mut();
             let Scratch {
                 route,
-                dag,
                 chars,
                 hmm: hmm_context,
             } = &mut *scratch;
@@ -875,11 +856,7 @@ impl Jieba {
 
                         let chars: &[(u32, char)] = chars;
                         let mut sink =
-                            |word: &'a str,
-                             word_id: i32,
-                             char_count: usize,
-                             start: usize,
-                             dag: &StaticSparseDAG| {
+                            |word: &'a str, word_id: i32, char_count: usize, start: usize| {
                                 emit(
                                     Self::make_token_incremental(
                                         word,
@@ -888,27 +865,13 @@ impl Jieba {
                                         char_count,
                                     ),
                                     word_id,
-                                    Some(BlockRef { dag, chars, start }),
+                                    Some(BlockRef { chars, start }),
                                 );
                             };
                         if hmm {
-                            self.cut_route::<true>(
-                                block,
-                                chars,
-                                &mut sink,
-                                route,
-                                dag,
-                                hmm_context,
-                            );
+                            self.cut_route::<true>(block, chars, &mut sink, route, hmm_context);
                         } else {
-                            self.cut_route::<false>(
-                                block,
-                                chars,
-                                &mut sink,
-                                route,
-                                dag,
-                                hmm_context,
-                            );
+                            self.cut_route::<false>(block, chars, &mut sink, route, hmm_context);
                         }
                     }
                     SplitState::Unmatched(block) => {
@@ -1065,18 +1028,10 @@ impl Jieba {
                     start = end + 1;
                 }
             }
-            // The dictionary matches of the block the token came from
-            // already say which of its 2- and 3-character substrings are
-            // words, and the block's characters give their byte offsets, so
-            // neither the words nor the offsets need computing again. A token
-            // from outside a dictionary block is a single character (or
-            // `\r\n`) and has no such substrings.
-            let Some(BlockRef {
-                dag,
-                chars,
-                start: x,
-            }) = block
-            else {
+            // Use the block's decoded characters and byte offsets for exact
+            // dictionary lookups. Outside a dictionary block, a token is a
+            // single character or `\r\n` and has no such substrings.
+            let Some(BlockRef { chars, start: x }) = block else {
                 new_words.push(token);
                 return;
             };
@@ -1091,7 +1046,8 @@ impl Jieba {
                 }
             };
             let mut push_gram = |i: usize, len: usize| {
-                if dag.word_at(x + i, x + i + len).is_some() {
+                let gram_chars = chars[x + i..x + i + len].iter().map(|&(_, c)| c);
+                if self.trie.get_chars(gram_chars).is_some() {
                     let gram = &word[rel(i)..rel(i + len)];
                     let byte_start = token.byte_start + rel(i);
                     new_words.push(Token {
@@ -1161,8 +1117,10 @@ impl Jieba {
             let word = token.word;
             let word_id = if word_id != NO_MATCH {
                 Some(word_id)
-            } else if let Some(BlockRef { dag, start, .. }) = block {
-                dag.word_at(start, start + (token.end - token.start))
+            } else if let Some(BlockRef { chars, start }) = block {
+                let end = start + (token.end - token.start);
+                self.trie
+                    .get_chars(chars[start..end].iter().map(|&(_, c)| c))
             } else {
                 self.trie.get(word)
             };
@@ -1225,6 +1183,47 @@ impl Jieba {
 mod route_tests {
     use super::*;
 
+    #[test]
+    fn equal_scores_choose_the_longer_overlapping_word() {
+        let lexicon = "和 2\n尚 5\n和尚 1\n";
+        let mut jieba = Jieba::with_dict(&mut lexicon.as_bytes()).unwrap();
+        // Use exactly representable scores to keep this a tie on all targets.
+        jieba.log_total = 4.0;
+        jieba.log_freqs.copy_from_slice(&[3.0, 3.0, 2.0]);
+        assert_eq!(words(&jieba, "和尚", false), ["和尚"]);
+    }
+
+    #[test]
+    fn zero_frequency_grams_keep_membership_in_search_and_exhaustive_cuts() {
+        let lexicon = "𠀀中華國 100 whole\n中華 0 short\n𠀀中華 0 prefix\n";
+        let jieba = Jieba::with_dict(&mut lexicon.as_bytes()).unwrap();
+        let sentence = "𠀀中華國";
+        assert_eq!(words(&jieba, sentence, false), [sentence]);
+        let hits = |tokens: Vec<Token<'_>>| {
+            tokens
+                .into_iter()
+                .map(|token| {
+                    (
+                        token.word.to_owned(),
+                        token.start,
+                        token.end,
+                        token.byte_start,
+                        token.byte_end,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let short = ("中華".into(), 1, 3, 4, 10);
+        let prefix = ("𠀀中華".into(), 0, 3, 0, 10);
+        let whole = (sentence.into(), 0, 4, 0, 13);
+        assert_eq!(
+            hits(jieba.cut_for_search(sentence, false)),
+            [short.clone(), prefix.clone(), whole.clone()]
+        );
+        assert_eq!(hits(jieba.cut_all(sentence)), [prefix, whole, short]);
+        assert_eq!(words(&jieba, "中華", true), ["中", "華"]);
+    }
+
     fn words<'a>(jieba: &Jieba, text: &'a str, hmm: bool) -> Vec<&'a str> {
         jieba.cut(text, hmm).into_iter().map(|t| t.word).collect()
     }
@@ -1266,10 +1265,8 @@ mod route_tests {
         let zero = Jieba::with_dict(&mut "龘龘 0\n龘 0\n".as_bytes()).unwrap();
         for jieba in [&empty, &zero] {
             let chars = [(0, '龘'), (3, '龘')];
-            let mut dag = StaticSparseDAG::default();
             let mut route = Vec::new();
-            jieba.dag(&chars, &mut dag);
-            jieba.calc(&chars, &dag, &mut route);
+            jieba.calc(&chars, &mut route);
             assert!(route.iter().all(|entry| entry.prob == 0.0));
             assert_eq!(words(jieba, "龘龘", false), ["龘", "龘"]);
         }

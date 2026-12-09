@@ -41,8 +41,9 @@ is not an exhaustive attribution of which changes originated locally.
 - `cut`, `cut_all`, and `cut_for_search` return `Vec<Token>` carrying word and
   position information; parent wrappers expose their own results. Do not assume
   signatures or token offsets match any particular upstream release.
-- Dictionary matching uses the local character trie (`trie.rs`) and sparse DAG,
-  interned POS tags, cached log frequencies, and reusable thread-local scratch
+- Dictionary matching uses the local character trie (`trie.rs`) with direct
+  backward route scoring, interned POS tags, cached log frequencies, and
+  reusable thread-local scratch
   buffers with retention limits. Character-class scanning is implemented locally
   rather than through regular expressions in this module.
 - `HMM` segmentation uses generated indexed emission tables and reusable Viterbi
@@ -57,8 +58,8 @@ is not an exhaustive attribution of which changes originated locally.
 ## Selective upstream backports
 
 - [eeba0611f0](https://github.com/messense/jieba-rs/commit/eeba0611f0):
-  the sparse DAG scorer skips zero-frequency edges and uses its frequency-1
-  single-character fallback where no eligible edge remains. A zero dictionary
+  the route scorer skips zero-frequency candidates and uses its frequency-1
+  single-character fallback where no eligible candidate remains. A zero dictionary
   total is treated as one for route normalization so fallback scores stay
   finite. Equal scores still choose the longer edge.
   Zero-frequency records remain available for dictionary membership, POS
@@ -72,11 +73,9 @@ is not an exhaustive attribution of which changes originated locally.
   triggers one lookup per distinct eligible word, including rejected words.
   Without a POS filter, only the selected results are tagged. Word lookup
   uses the existing trie and POS guesser and can run inside a streaming
-  callback without reentering segmentation. For tokens emitted inside a
-  matched block, the sparse DAG contains the same exact-span entries as
-  the trie, including zero-frequency records. Outside such a block,
-  `tag_each` already uses the trie directly. TextRank keeps rejected
-  tokens' positions in its co-occurrence window.
+  callback without reentering segmentation. Both tagging paths use
+  exact dictionary membership, including zero-frequency records. TextRank
+  keeps rejected tokens' positions in its co-occurrence window.
 
 The keyword comparison against the post-route-fix baseline (`90167d0`)
 matched 432 ordered result vectors, including tags and exact `f64` weight
@@ -166,6 +165,95 @@ Run the retained workloads from the repository root with:
 cargo +1.75.0 run --locked --release --manifest-path benchmarks/Cargo.toml --bin jieba_baseline -- --pos-review
 ```
 
+### Direct Trie route scoring
+
+We adopted direct Trie route scoring from
+[36df36a223](https://github.com/messense/jieba-rs/commit/36df36a223) after
+evaluating it against `bf622c6`. The route pass visits starting positions
+backward and walks each prefix forward, with the existing three-position
+lookahead in the direction of the outer traversal. It preserves the
+`f64` scoring operation order, the longer-edge tie-break, zero-frequency
+exclusion, and the normalized frequency-1 fallback. This uses Rust
+1.75-compatible control flow and retains streaming emission.
+
+The backport removed the encoded sparse DAG edges, position offsets,
+thread-local DAG scratch and DAG-specific tests. HMM unjoined runs and
+search-mode grams use exact Trie lookup over decoded characters. POS
+keeps route-provided word IDs and looks up other tokens by their exact
+decoded span or string. These lookups include zero-frequency dictionary
+records. Exhaustive cuts still walk positions and prefixes forward.
+`BlockRef` retains the decoded characters and start position, and
+thread-local route, character and HMM scratch still use their existing
+retention policy.
+
+The release snapshot matched `bf622c6` byte for byte for 512 generated
+inputs and six fixed fixtures, including an empty input and a long
+delimiter-free block. The segmentation matrix covered five dictionary
+and model setups, both HMM settings, exhaustive cuts, search mode,
+token offsets, streamed words and scalar lengths, and POS tags. The
+conversion matrix covered all 20 configurations, both punctuation
+settings and one- and four-worker pools. The separate 432-vector
+keyword comparison also matched exactly, including `f64` weight bits.
+
+The release comparison uses the `jieba_baseline --direct-route-review`
+mode with `RAYON_NUM_THREADS=1` on Windows x64 and Rust 1.75.0. It measures
+short Simplified, medium Traditional and mixed, the local
+`benchmarks/ChangFeng_Simp.txt` novel (3.29 MB), and a long
+delimiter-free fixture with a custom overlapping lexicon. Conversion
+uses one- and four-worker pools. Each reported steady-state time is the
+median of three alternated run medians, each based on seven timed
+batches. Constructor rows and fresh-process `--cold` samples are
+separate from token-processing measurements.
+
+| Workload | Novel baseline → direct Trie | Long overlap baseline → direct Trie |
+| --- | ---: | ---: |
+| Ordinary cut, HMM off | 56.82 → 49.85 ms | 2.29 → 1.93 ms |
+| Ordinary cut, HMM on | 62.37 → 57.39 ms | 2.31 → 1.94 ms |
+| Streaming cut, HMM off | 39.12 → 33.15 ms | 1.62 → 1.29 ms |
+| Streaming cut, HMM on | 43.63 → 40.84 ms | 1.63 → 1.27 ms |
+| Search cut | 67.85 → 62.31 ms | 3.94 → 3.43 ms |
+| POS tagging | 114.42 → 111.59 ms | 2.98 → 2.58 ms |
+| TF-IDF | 57.14 → 49.20 ms | 2.28 → 1.97 ms |
+| TextRank | 87.31 → 81.53 ms | 2.80 → 2.43 ms |
+| Serial conversion | 170.93 → 156.85 ms | 8.61 → 7.83 ms |
+| Four-worker conversion | 62.35 → 60.47 ms | 8.65 → 7.80 ms |
+
+Across all five fixtures, median elapsed time fell by 8–25% for
+ordinary cuts, 6–26% for streaming, 8–17% for search, 7–23% for TF-IDF,
+3–14% for TextRank, and 8–15% for serial conversion. Four-worker
+conversion fell by 3–10% on inputs crossing the parallel threshold.
+Short-input POS tagging was essentially flat; the other tag medians
+fell by 2–13%. These results are from one Windows machine. Warm
+`Jieba::new` moved from 157.97 to 158.46 ms and warm `OpenCC::new`
+from 174.56 to 179.20 ms. Fresh-process medians were 175.32 to
+160.81 ms and 179.05 to 177.07 ms respectively. The observed
+constructor ranges overlapped between builds.
+
+The benchmark records allocation calls and requested bytes after
+warming each case. Its scratch rows measure a single streaming call
+on a fresh thread and count net allocator-requested bytes still live
+after the call, before the thread exits. Scratch rows exclude output
+vectors, allocator overhead and shared dictionary or model data.
+Warm allocation calls and requested bytes were unchanged across the
+measured cases, and all warmed streams allocated zero bytes.
+
+| Fresh-thread stream, HMM on | Allocation calls | Requested bytes | Retained bytes |
+| --- | ---: | ---: | ---: |
+| Simplified short | 17 → 8 | 2,712 → 1,240 | 1,568 → 800 |
+| Traditional medium | 14 → 5 | 2,576 → 1,104 | 1,648 → 880 |
+| Mixed medium | 15 → 8 | 2,496 → 1,792 | 1,520 → 1,136 |
+| Novel | 24 → 14 | 4,828 → 2,844 | 2,544 → 1,520 |
+| Long overlap | 50 → 17 | 11,337,656 → 5,046,264 | 7,143,448 → 3,997,720 |
+
+For the long overlap fixture the HMM-off scratch figures were identical.
+The novel's HMM-off retained scratch fell from 2,432 to 1,408 bytes.
+
+Build the benchmark with
+`cargo +1.75.0 build --locked --release --manifest-path benchmarks/Cargo.toml --bin jieba_baseline`.
+Use `--direct-route-snapshot` for the deterministic output comparison
+and `--direct-route-review` for timings and scratch. The novel timing
+requires the local `benchmarks/ChangFeng_Simp.txt` corpus.
+
 ## Segmentation performance
 
 - `cut_for_search()` advances UTF-8 byte offsets and Unicode scalar offsets
@@ -225,7 +313,7 @@ update. Their exact source revisions and transformation commands are unrecorded.
 
 ## Tests
 
-Local `cfg(test)` tests cover the trie, sparse DAG, HMM, POS, TextRank, and float
+Local `cfg(test)` tests cover the trie, route scoring, HMM, POS, TextRank, and float
 comparison semantics. `HMM` expectations use ordinary assertions (a commented
 `expect_test` import remains); POS tests run without the old `default-dict`
 gate. TF-IDF tests in `keywords/tfidf_tests.rs` cover shared built-in data, custom

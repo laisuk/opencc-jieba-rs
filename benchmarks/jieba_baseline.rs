@@ -3,6 +3,8 @@
 // This executable is not an additional copy of the private unit-test suite.
 #![cfg(not(test))]
 
+mod direct_route_bench;
+
 // Compile the unchanged private modules into this example, without exposing APIs
 // or modifying library code. The package build.rs supplies the same HMM tables.
 #[path = "../src/jieba_rs/mod.rs"]
@@ -29,10 +31,12 @@ struct CountingAllocator;
 static COUNT: AtomicBool = AtomicBool::new(false);
 static ALLOCS: AtomicU64 = AtomicU64::new(0);
 static BYTES: AtomicU64 = AtomicU64::new(0);
+static LIVE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 fn record(bytes: usize) {
     if COUNT.load(Relaxed) {
         ALLOCS.fetch_add(1, Relaxed);
         BYTES.fetch_add(bytes as u64, Relaxed);
+        LIVE.fetch_add(bytes as i64, Relaxed);
     }
 }
 unsafe impl GlobalAlloc for CountingAllocator {
@@ -41,6 +45,9 @@ unsafe impl GlobalAlloc for CountingAllocator {
         System.alloc(layout)
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        if COUNT.load(Relaxed) {
+            LIVE.fetch_sub(layout.size() as i64, Relaxed);
+        }
         System.dealloc(ptr, layout)
     }
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
@@ -48,6 +55,9 @@ unsafe impl GlobalAlloc for CountingAllocator {
         System.alloc_zeroed(layout)
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        if COUNT.load(Relaxed) {
+            LIVE.fetch_sub(layout.size() as i64, Relaxed);
+        }
         record(size);
         System.realloc(ptr, layout, size)
     }
@@ -68,6 +78,7 @@ const CSV_HEADER: &str =
 fn allocations(mut f: impl FnMut()) -> (u64, u64) {
     ALLOCS.store(0, Relaxed);
     BYTES.store(0, Relaxed);
+    LIVE.store(0, Relaxed);
     COUNT.store(true, Relaxed);
     f();
     COUNT.store(false, Relaxed);
@@ -181,6 +192,9 @@ fn cold() {
 fn main() {
     if let Some(mode) = std::env::args().nth(1) {
         if pos_inference_bench::run(&mode) {
+            return;
+        }
+        if direct_route_bench::run(&mode) {
             return;
         }
         if mode == "--review-connector-scaling" {
