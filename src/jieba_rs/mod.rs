@@ -596,7 +596,8 @@ impl Jieba {
         }
         route[n] = end_entry(n);
 
-        let logtotal = self.log_total;
+        // An empty or all-zero dictionary uses only frequency-1 fallbacks.
+        let logtotal = self.log_total.max(0.0);
         let log1 = 0.0f64 - logtotal; // ln(1) - logtotal, precomputed for freq=1 case
         for idx in (0..n).rev() {
             let mut best: Option<RouteEntry> = None;
@@ -606,6 +607,9 @@ impl Jieba {
                 } else {
                     0.0 // ln(1)
                 };
+                if log_freq == f64::NEG_INFINITY {
+                    continue;
+                }
                 let prob = log_freq - logtotal + route[end].prob;
 
                 if let Some(b) = best {
@@ -1199,5 +1203,60 @@ impl Jieba {
         }
 
         "x"
+    }
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+
+    fn words<'a>(jieba: &Jieba, text: &'a str, hmm: bool) -> Vec<&'a str> {
+        jieba.cut(text, hmm).into_iter().map(|t| t.word).collect()
+    }
+
+    #[test]
+    fn zero_frequency_does_not_change_the_embedded_dictionary_route() {
+        let mut jieba = Jieba::new();
+        let text = "结婚的和尚未结婚的";
+        let before = words(&jieba, text, false);
+        jieba.add_word("的", Some(0), None);
+        assert_eq!(words(&jieba, text, false), before);
+    }
+
+    #[test]
+    fn zero_frequency_suffix_does_not_poison_earlier_scores() {
+        let lexicon = "和 50\n和尚 10\n尚未 100\n未 5\n龘龘 0\n龘 0\n";
+        let jieba = Jieba::with_dict(&mut lexicon.as_bytes()).unwrap();
+        assert_eq!(words(&jieba, "和尚未龘龘", false), ["和", "尚未", "龘", "龘"]);
+    }
+
+    #[test]
+    fn zero_and_omitted_frequencies_keep_dictionary_membership() {
+        let mut jieba = Jieba::with_dict(&mut "南京 10 ns\n".as_bytes()).unwrap();
+        assert_eq!(words(&jieba, "南京", false), ["南京"]);
+        jieba.load_dict(&mut "南京\n南 0\n".as_bytes()).unwrap();
+        assert!(jieba.has_word("南京"));
+        assert_eq!(words(&jieba, "南京", false), ["南", "京"]);
+        assert_eq!(words(&jieba, "南京", true), ["南", "京"]);
+        assert_eq!(jieba.cut_all("南京")[1].word, "南京");
+        assert_eq!(jieba.add_word("南京", None, None), 1);
+        assert_eq!(jieba.tag("南京", false)[0].tag, "ns");
+        jieba.add_word("南京", Some(0), None);
+        assert_eq!(words(&jieba, "南京", false), ["南", "京"]);
+    }
+
+    #[test]
+    fn empty_and_all_zero_dictionaries_use_finite_fallbacks() {
+        let empty = Jieba::empty();
+        let zero = Jieba::with_dict(&mut "龘龘 0\n龘 0\n".as_bytes()).unwrap();
+        for jieba in [&empty, &zero] {
+            let chars = [(0, '龘'), (3, '龘')];
+            let mut dag = StaticSparseDAG::default();
+            let mut route = Vec::new();
+            jieba.dag(&chars, &mut dag);
+            jieba.calc(&chars, &dag, &mut route);
+            assert!(route.iter().all(|entry| entry.prob == 0.0));
+            assert_eq!(words(jieba, "龘龘", false), ["龘", "龘"]);
+        }
     }
 }

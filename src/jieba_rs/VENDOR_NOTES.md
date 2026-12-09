@@ -54,6 +54,19 @@ is not an exhaustive attribution of which changes originated locally.
   These implementations require regression review when importing changes;
   equivalent results across upstream versions have not been established.
 
+## Selective upstream backports
+
+- [eeba0611f0](https://github.com/messense/jieba-rs/commit/eeba0611f0):
+  the sparse DAG scorer skips zero-frequency edges and uses its frequency-1
+  single-character fallback where no eligible edge remains. A zero dictionary
+  total is treated as one for route normalization so fallback scores stay
+  finite. Equal scores still choose the longer edge.
+  Zero-frequency records remain available for dictionary membership, POS
+  lookup, exhaustive/search cuts, and the existing HMM run membership check.
+  Direct `load_dict` still reads omitted frequencies as zero. The parent
+  file loader requires an explicit frequency, and `add_word(word, None, tag)`
+  still calls `suggest_freq`.
+
 ## Segmentation performance
 
 - `cut_for_search()` advances UTF-8 byte offsets and Unicode scalar offsets
