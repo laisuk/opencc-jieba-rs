@@ -489,7 +489,7 @@ pub(crate) fn builtin_hmm() -> BuiltinHmm {
 mod tests {
     // use expect_test::expect;
 
-    use super::{cut_with_allocated_memory, viterbi, BuiltinHmm, HmmContext};
+    use super::{cut_with_allocated_memory, viterbi, BuiltinHmm, HmmContext, HmmModel};
 
     fn decode(sentence: &str) -> Vec<(u32, char)> {
         sentence
@@ -537,6 +537,35 @@ mod tests {
 
         cut("龘龘龘龘龘", &mut words);
         assert_eq!(words, ["龘", "龘", "龘", "龘", "龘"]);
+    }
+
+    #[test]
+    fn custom_model_keeps_a_score_difference_below_f32_precision() {
+        // Begin → End beats Single → Single by 1e-9. Rounding the
+        // Begin emission to f32 would make the final scores tie.
+        let data = "-1 -3.14e100 -3.14e100 -1\n\
+                    -3.14e100 0 0 -3.14e100\n\
+                    0 -3.14e100 -3.14e100 0\n\
+                    -3.14e100 0 0 -3.14e100\n\
+                    0 -3.14e100 -3.14e100 0\n\
+                    甲:-0.999999999\n乙:-1\n甲:-1\n甲:-1,乙:-1\n";
+        let model = HmmModel::load(&mut data.as_bytes()).unwrap();
+        let mut words = Vec::new();
+        cut_with_allocated_memory(
+            "甲乙",
+            &decode("甲乙"),
+            &mut |word| words.push(word),
+            &model,
+            &mut HmmContext::default(),
+        );
+        assert_eq!(words, ["甲乙"]);
+    }
+
+    #[test]
+    fn builtin_keeps_boundary_sensitive_to_emission_precision() {
+        let mut words = Vec::new();
+        cut("择干数州九魚学净净净燥", &mut words);
+        assert_eq!(words, ["择干", "数州九魚", "学净净", "净燥"]);
     }
 
     #[test]

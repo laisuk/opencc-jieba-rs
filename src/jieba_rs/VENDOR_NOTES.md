@@ -89,13 +89,13 @@ core extraction medians in microseconds per call on Windows with Rust
 1.75.0 release builds and `RAYON_NUM_THREADS=1`. The before build included
 the route fix. The harness uses HMM off and no POS filter for these rows.
 
-| Fixture | TF-IDF before → after | TextRank before → after |
-| --- | ---: | ---: |
-| Simplified long | 257.11 → 238.70 | 281.05 → 300.56 |
-| Traditional long | 249.59 → 228.47 | 302.81 → 277.32 |
-| Mixed long | 337.36 → 330.72 | 393.48 → 339.06 |
-| Mixed short | 2.78 → 2.55 | 4.99 → 5.57 |
-| Mixed short, top-k zero | 1.67 → 0.003 | 2.52 → 0.003 |
+| Fixture                 | TF-IDF before → after | TextRank before → after |
+|-------------------------|----------------------:|------------------------:|
+| Simplified long         |       257.11 → 238.70 |         281.05 → 300.56 |
+| Traditional long        |       249.59 → 228.47 |         302.81 → 277.32 |
+| Mixed long              |       337.36 → 330.72 |         393.48 → 339.06 |
+| Mixed short             |           2.78 → 2.55 |             4.99 → 5.57 |
+| Mixed short, top-k zero |          1.67 → 0.003 |            2.52 → 0.003 |
 
 Allocation bytes stayed the same for these nonzero-limit rows. The
 zero-limit rows allocated zero bytes after the change. The timings are
@@ -125,15 +125,15 @@ each based on seven batches. The builds alternated between runs. The cold
 cases used a fresh process for each model-cold sample or a fresh thread
 with the shared model already loaded for each cache-cold sample.
 
-| Workload | Baseline, µs | Tuned, µs |
-| --- | ---: | ---: |
-| Model and cache cold | 26,320.20 | 26,248.00 |
-| Model warm, cache empty | 13.00 | 15.10 |
-| Repeated unknown words, HMM off | 43.83 | 57.67 |
-| Repeated unknown words, HMM on | 376.32 | 51.88 |
-| 10,000 unique single characters, HMM off | 1,098.95 | 1,083.65 |
-| 10,000 unique single characters, HMM on | 940.39 | 993.88 |
-| 10,000 unique two-character words, direct POS inference | 97.11 | 555.92 |
+| Workload                                                | Baseline, µs | Tuned, µs |
+|---------------------------------------------------------|-------------:|----------:|
+| Model and cache cold                                    |    26,320.20 | 26,248.00 |
+| Model warm, cache empty                                 |        13.00 |     15.10 |
+| Repeated unknown words, HMM off                         |        43.83 |     57.67 |
+| Repeated unknown words, HMM on                          |       376.32 |     51.88 |
+| 10,000 unique single characters, HMM off                |     1,098.95 |  1,083.65 |
+| 10,000 unique single characters, HMM on                 |       940.39 |    993.88 |
+| 10,000 unique two-character words, direct POS inference |        97.11 |    555.92 |
 
 For Simplified, Traditional and mixed fixtures, ordinary segmentation
 changed by −0.3% to +1.1% in elapsed time. Serial conversion changed by
@@ -205,18 +205,18 @@ median of three alternated run medians, each based on seven timed
 batches. Constructor rows and fresh-process `--cold` samples are
 separate from token-processing measurements.
 
-| Workload | Novel baseline → direct Trie | Long overlap baseline → direct Trie |
-| --- | ---: | ---: |
-| Ordinary cut, HMM off | 56.82 → 49.85 ms | 2.29 → 1.93 ms |
-| Ordinary cut, HMM on | 62.37 → 57.39 ms | 2.31 → 1.94 ms |
-| Streaming cut, HMM off | 39.12 → 33.15 ms | 1.62 → 1.29 ms |
-| Streaming cut, HMM on | 43.63 → 40.84 ms | 1.63 → 1.27 ms |
-| Search cut | 67.85 → 62.31 ms | 3.94 → 3.43 ms |
-| POS tagging | 114.42 → 111.59 ms | 2.98 → 2.58 ms |
-| TF-IDF | 57.14 → 49.20 ms | 2.28 → 1.97 ms |
-| TextRank | 87.31 → 81.53 ms | 2.80 → 2.43 ms |
-| Serial conversion | 170.93 → 156.85 ms | 8.61 → 7.83 ms |
-| Four-worker conversion | 62.35 → 60.47 ms | 8.65 → 7.80 ms |
+| Workload               | Novel baseline → direct Trie | Long overlap baseline → direct Trie |
+|------------------------|-----------------------------:|------------------------------------:|
+| Ordinary cut, HMM off  |             56.82 → 49.85 ms |                      2.29 → 1.93 ms |
+| Ordinary cut, HMM on   |             62.37 → 57.39 ms |                      2.31 → 1.94 ms |
+| Streaming cut, HMM off |             39.12 → 33.15 ms |                      1.62 → 1.29 ms |
+| Streaming cut, HMM on  |             43.63 → 40.84 ms |                      1.63 → 1.27 ms |
+| Search cut             |             67.85 → 62.31 ms |                      3.94 → 3.43 ms |
+| POS tagging            |           114.42 → 111.59 ms |                      2.98 → 2.58 ms |
+| TF-IDF                 |             57.14 → 49.20 ms |                      2.28 → 1.97 ms |
+| TextRank               |             87.31 → 81.53 ms |                      2.80 → 2.43 ms |
+| Serial conversion      |           170.93 → 156.85 ms |                      8.61 → 7.83 ms |
+| Four-worker conversion |             62.35 → 60.47 ms |                      8.65 → 7.80 ms |
 
 Across all five fixtures, median elapsed time fell by 8–25% for
 ordinary cuts, 6–26% for streaming, 8–17% for search, 7–23% for TF-IDF,
@@ -237,13 +237,13 @@ vectors, allocator overhead and shared dictionary or model data.
 Warm allocation calls and requested bytes were unchanged across the
 measured cases, and all warmed streams allocated zero bytes.
 
-| Fresh-thread stream, HMM on | Allocation calls | Requested bytes | Retained bytes |
-| --- | ---: | ---: | ---: |
-| Simplified short | 17 → 8 | 2,712 → 1,240 | 1,568 → 800 |
-| Traditional medium | 14 → 5 | 2,576 → 1,104 | 1,648 → 880 |
-| Mixed medium | 15 → 8 | 2,496 → 1,792 | 1,520 → 1,136 |
-| Novel | 24 → 14 | 4,828 → 2,844 | 2,544 → 1,520 |
-| Long overlap | 50 → 17 | 11,337,656 → 5,046,264 | 7,143,448 → 3,997,720 |
+| Fresh-thread stream, HMM on | Allocation calls |        Requested bytes |        Retained bytes |
+|-----------------------------|-----------------:|-----------------------:|----------------------:|
+| Simplified short            |           17 → 8 |          2,712 → 1,240 |           1,568 → 800 |
+| Traditional medium          |           14 → 5 |          2,576 → 1,104 |           1,648 → 880 |
+| Mixed medium                |           15 → 8 |          2,496 → 1,792 |         1,520 → 1,136 |
+| Novel                       |          24 → 14 |          4,828 → 2,844 |         2,544 → 1,520 |
+| Long overlap                |          50 → 17 | 11,337,656 → 5,046,264 | 7,143,448 → 3,997,720 |
 
 For the long overlap fixture the HMM-off scratch figures were identical.
 The novel's HMM-off retained scratch fell from 2,432 to 1,408 bytes.
@@ -253,6 +253,51 @@ Build the benchmark with
 Use `--direct-route-snapshot` for the deterministic output comparison
 and `--direct-route-review` for timings and scratch. The novel timing
 requires the local `benchmarks/ChangFeng_Simp.txt` corpus.
+
+### Segmentation HMM precision evaluation
+
+We evaluated narrower built-in segmentation HMM parameters against
+`d1e9425`. The full `f32` variant used `f32` tables and rolling
+Viterbi scores and represented the out-of-range finite sentinel with
+`-3.14e30`. The mixed variant narrowed only the emission table and
+decoded its sentinel back to the original `-3.14e100` before
+accumulating in `f64`. Both preserved the comparison and state order
+and left runtime-loaded models and the separate POS model untouched.
+
+Neither variant was adopted. Of 53,330 compared result vectors,
+full `f32` changed six and mixed precision changed two.
+All reported differences were in 10,000 generated inputs. The fixed
+fixtures and both sets of 21,630 novel lines matched. A targeted
+mixed-precision regression moved the boundary from `学净净 / 净燥`
+to `学净 / 净净燥` inside `择干数州九魚学净净净燥`. The original
+recurrence gave the two paths a one-ULP score difference. Rounding the
+emissions made those scores tie even with `f64` accumulation. A second
+regression protects a runtime-loaded model whose winning path depends
+on a probability difference below `f32` precision.
+
+Windows x64 Rust 1.75.0 release measurements used three interleaved
+runs per build with the same allocator instrumentation and seven
+timed batches per steady-state case. The novel was the local
+`ChangFeng_Simp.txt` corpus. Times below are median milliseconds.
+
+| Workload                                             |  `f64` | Full `f32` |  Mixed |
+|------------------------------------------------------|-------:|-----------:|-------:|
+| First `Jieba::new` in a fresh process                | 158.73 |     159.57 | 165.12 |
+| Warm `Jieba::new`                                    | 156.01 |     155.25 | 156.12 |
+| First runtime `HmmModel::load`, after `Jieba::new`   |   3.06 |       2.86 |   3.06 |
+| Direct HMM, delimiter-free                           |  0.391 |      0.397 |  0.435 |
+| Direct HMM, novel                                    |  12.87 |      12.69 |  13.75 |
+| End-to-end cut with embedded lexicon, delimiter-free |  0.865 |      0.973 |  0.977 |
+| End-to-end cut with embedded lexicon, novel          |  55.04 |      57.12 |  57.05 |
+
+The built-in probability arrays occupied 468,352 bytes with `f64`,
+234,176 bytes with full `f32`, and 234,256 bytes with mixed precision,
+as measured by `size_of_val`. The 41,798-byte character index was
+identical. Heap scratch measured after direct HMM segmentation was
+also identical, including 266,240 retained bytes on the long
+delimiter-free input. The table reduction reflects static payload
+size. Total process memory was outside the measurement. The retained
+`f64` implementation keeps its original footprint.
 
 ## Segmentation performance
 
