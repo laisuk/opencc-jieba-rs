@@ -6,6 +6,34 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [0.9.2-pre] - Unreleased
+
+### Fixed
+
+- Excluded zero-frequency Jieba entries from route scoring while preserving
+  dictionary membership. Positions without an eligible match still fall back
+  to a single character at frequency 1.
+
+### Performance
+
+- Deferred POS tagging in TF-IDF and TextRank. Both extractors return early
+  for a zero result limit, tag each distinct eligible word at most once when
+  filtering by POS, and tag only selected results when there is no POS filter.
+  Keyword order, tags, and weights are unchanged.
+- Scored Trie matches directly during the backward route pass, removing
+  the sparse DAG and its thread-local buffers. The change preserves route
+  scoring, tie-breaking, and the three-position Trie lookahead. In the Windows
+  release benchmarks, ordinary cuts took 8–25% less time and retained scratch
+  fell 44% on the long overlapping-prefix fixture.
+
+### Documentation
+
+- Recorded the selective Jieba backports, exact-output checks, and benchmark
+  results in [the vendor notes](src/jieba_rs/VENDOR_NOTES.md). The evaluated
+  thread-local POS cache was declined.
+
+---
+
 ## [0.9.1] - 2026-12-09
 
 ### Added
