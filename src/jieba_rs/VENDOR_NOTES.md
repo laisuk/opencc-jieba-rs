@@ -55,7 +55,28 @@ is not an exhaustive attribution of which changes originated locally.
   These implementations require regression review when importing changes;
   equivalent results across upstream versions have not been established.
 
-## Selective upstream backports
+## Selective upstream backports — jieba-rs v0.12.0
+
+A selective backport survey of upstream jieba-rs v0.12.0 was completed against the private integration. Individual
+changes were evaluated for correctness, segmentation parity, performance, memory usage, public API compatibility, and
+Rust 1.75.0 compatibility.
+
+This was not a full upstream version upgrade or source replacement. Only changes suitable for the local architecture and
+compatibility requirements were adopted.
+
+| Change                                       | Decision               |
+|----------------------------------------------|------------------------|
+| Zero-frequency route scoring (`eeba0611f0`)  | Adopted                |
+| Streaming keyword extraction (`a66a323f6a`)  | Adopted                |
+| Unknown-word POS cache (`228f123f16`)        | Evaluated, not adopted |
+| Direct Trie route scoring (`36df36a223`)     | Adopted                |
+| Narrower HMM probability storage and scoring | Evaluated, not adopted |
+
+Rejected changes and their evaluation results are retained below to document the engineering decisions and avoid
+repeating unsuccessful experiments.
+
+The original vendored source identity remains unverified. These selective backports do not establish full compatibility
+with upstream v0.12.0.
 
 - [eeba0611f0](https://github.com/messense/jieba-rs/commit/eeba0611f0):
   the route scorer skips zero-frequency candidates and uses its frequency-1
@@ -298,6 +319,13 @@ also identical, including 266,240 retained bytes on the long
 delimiter-free input. The table reduction reflects static payload
 size. Total process memory was outside the measurement. The retained
 `f64` implementation keeps its original footprint.
+
+Final validation on Rust 1.75.0:
+
+- Default features: 297 passed, 4 ignored.
+- No default features: 261 passed, 4 ignored.
+- Workspace, all features: 414 passed, 5 ignored.
+- `git diff --check`: passed.
 
 ## Segmentation performance
 
