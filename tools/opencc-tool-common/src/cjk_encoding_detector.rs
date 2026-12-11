@@ -1285,14 +1285,19 @@ mod tests {
         assert!(is_assigned_cp932_extension(0xfa, 0x40));
         assert!(!is_assigned_cp932_extension(0xfc, 0xfc));
         assert!(!is_assigned_cp932_extension(0x87, 0x7f));
-        let mut text = vec![0x82, 0xb1, 0x82, 0xea, 0x82, 0xcd, 0x82, 0xc5, 0x82, 0xb7].repeat(20);
+
+        let mut text = [0x82, 0xb1, 0x82, 0xea, 0x82, 0xcd, 0x82, 0xc5, 0x82, 0xb7].repeat(20);
+
         let baseline = probe_shift_jis(&text, false);
         assert!(baseline > 0.20);
+
         text.extend_from_slice(&[0x87, 0x40]);
         assert_eq!(probe_shift_jis(&text, false), baseline);
+
         text.push(0xfa);
         assert_eq!(probe_shift_jis(&text, false), 0.01);
         assert_eq!(probe_shift_jis(&text, true), baseline);
+
         text.push(0x7f);
         assert_eq!(probe_shift_jis(&text, true), 0.01);
     }
