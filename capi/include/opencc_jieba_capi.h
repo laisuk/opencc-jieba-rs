@@ -306,6 +306,46 @@ char *opencc_jieba_convert(
     bool punctuation
 );
 
+/** Rust-owned read-only UTF-8 output. Keep the original descriptor intact. */
+typedef struct opencc_jieba_utf8_buffer {
+    const char *data; /**< First output byte, or NULL for an empty descriptor. */
+    size_t len;       /**< Number of readable bytes. */
+    size_t capacity;  /**< Rust allocation capacity, used when releasing it. */
+} opencc_jieba_utf8_buffer_t;
+
+/**
+ * Converts exactly input_len UTF-8 bytes using a NUL-terminated config name.
+ * Input and output may contain embedded NULs. Output has no guaranteed
+ * terminator. NULL input is allowed for zero length.
+ *
+ * Keep the instance live and unmodified and the input and config readable and
+ * unchanged for the call. The input range must fit in one allocation and
+ * input_len must be at most PTRDIFF_MAX. Output must point to separate, aligned,
+ * writable storage with no live result. It may be uninitialized.
+ *
+ * On success, returns true and clears the calling thread's last error. On
+ * failure, returns false and sets a diagnostic for opencc_jieba_last_error().
+ * Empty results and failures with valid output storage write {NULL, 0, 0}.
+ * Release each result with opencc_jieba_utf8_buffer_free() before reusing its
+ * descriptor. Link against a library build that exports both functions.
+ */
+bool opencc_jieba_convert_utf8(
+    const void *instance,
+    const char *input,
+    size_t input_len,
+    const char *config,
+    bool punctuation,
+    opencc_jieba_utf8_buffer_t *output
+);
+
+/**
+ * Releases the original result allocation and resets the descriptor to
+ * {NULL, 0, 0}. Accepts NULL and empty descriptors, including repeated calls
+ * on the same reset descriptor. Pass the original, unmodified descriptor
+ * with exclusive access. This function leaves the last error intact.
+ */
+void opencc_jieba_utf8_buffer_free(opencc_jieba_utf8_buffer_t *buffer);
+
 /**
  * @brief Checks whether input text is Simplified or Traditional Chinese.
  *

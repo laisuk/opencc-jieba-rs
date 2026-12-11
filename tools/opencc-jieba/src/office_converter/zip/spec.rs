@@ -1,6 +1,8 @@
 #![macro_use]
 
-use crate::office_converter::zip::read::magic_finder::{Backwards, Forward, MagicFinder, OptimisticMagicFinder};
+use crate::office_converter::zip::read::magic_finder::{
+    Backwards, Forward, MagicFinder, OptimisticMagicFinder,
+};
 use crate::office_converter::zip::read::ArchiveOffset;
 use crate::office_converter::zip::result::{invalid, ZipError, ZipResult};
 use core::mem;
@@ -773,9 +775,9 @@ pub(crate) fn find_central_directory<R: Read + Seek>(
                     if eocd64_offset
                         < eocd64
                             .number_of_files
-                            .saturating_mul(
-                                mem::size_of::<crate::office_converter::zip::types::ZipCentralEntryBlock>() as u64
-                            )
+                            .saturating_mul(mem::size_of::<
+                                crate::office_converter::zip::types::ZipCentralEntryBlock,
+                            >() as u64)
                             .saturating_add(eocd64.central_directory_offset)
                     {
                         local_error =

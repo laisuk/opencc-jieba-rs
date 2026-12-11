@@ -8,8 +8,8 @@
 #![deny(clippy::missing_safety_doc, clippy::not_unsafe_ptr_arg_deref)]
 
 use opencc_jieba_rs::{
-    CustomDictMode, CustomDictSpec, DetofuLevel, DictSlot, KeywordMethod, OpenCC, OpenccError,
-    UserDictEntry,
+    CustomDictMode, CustomDictSpec, DetofuLevel, DictSlot, KeywordMethod, OpenCC, OpenccConfig,
+    OpenccError, UserDictEntry,
 };
 use std::cell::RefCell;
 use std::ffi::{c_char, CStr, CString};
@@ -364,6 +364,123 @@ pub unsafe extern "C" fn opencc_jieba_convert(
     };
 
     str_to_raw_c_char_strict(opencc.convert(input_str, config_str, punctuation))
+}
+
+/// Rust-owned read-only UTF-8 output. Keep all fields intact until freed.
+#[repr(C)]
+pub struct OpenccJiebaUtf8Buffer {
+    pub data: *const c_char,
+    pub len: usize,
+    pub capacity: usize,
+}
+
+impl OpenccJiebaUtf8Buffer {
+    const EMPTY: Self = Self {
+        data: ptr::null(),
+        len: 0,
+        capacity: 0,
+    };
+}
+
+/// Converts a borrowed UTF-8 byte range once and transfers the result allocation.
+///
+/// The input and result may contain NUL bytes. No terminator is guaranteed.
+/// A successful empty result and any failure with valid output storage write
+/// an empty descriptor. Success clears the calling thread's error. On false,
+/// retrieve the diagnostic with [`opencc_jieba_last_error`] on the same thread.
+///
+/// # Safety
+/// A non-null instance must point to a live, aligned OpenCC kept unmodified
+/// during the call. For a nonzero length up to `isize::MAX`, non-null input
+/// must point to that many readable, initialized bytes in one allocation,
+/// unmodified during the call. NULL input is allowed only for zero length.
+/// Non-null config must point to an unchanged, readable NUL-terminated byte
+/// sequence within one allocation, at most `isize::MAX` bytes including NUL.
+/// Non-null, aligned output must point to separate, exclusively writable
+/// storage that holds no live result. It can be uninitialized.
+#[no_mangle]
+pub unsafe extern "C" fn opencc_jieba_convert_utf8(
+    instance: *const OpenCC,
+    input: *const c_char,
+    input_len: usize,
+    config: *const c_char,
+    punctuation: bool,
+    output: *mut OpenccJiebaUtf8Buffer,
+) -> bool {
+    if output.is_null()
+        || output
+            .cast::<u8>()
+            .align_offset(std::mem::align_of::<OpenccJiebaUtf8Buffer>())
+            != 0
+    {
+        set_c_api_last_error("Invalid output buffer");
+        return false;
+    }
+    unsafe { output.write(OpenccJiebaUtf8Buffer::EMPTY) };
+
+    if instance.is_null() || (input.is_null() && input_len != 0) {
+        set_c_api_last_error("Invalid argument: instance/input is NULL");
+        return false;
+    }
+    if input_len > isize::MAX as usize {
+        set_c_api_last_error("Invalid argument: input length exceeds isize::MAX");
+        return false;
+    }
+    let bytes = if input_len == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(input.cast::<u8>(), input_len) }
+    };
+    let Ok(input) = std::str::from_utf8(bytes) else {
+        set_c_api_last_error("Invalid UTF-8 input");
+        return false;
+    };
+    if config.is_null() {
+        set_c_api_last_error("Invalid argument: config is NULL");
+        return false;
+    }
+    let Some(config) = (unsafe { cstr_to_str(config) }) else {
+        set_c_api_last_error("Invalid UTF-8 config string");
+        return false;
+    };
+    let Ok(config_id) = OpenccConfig::try_from(config) else {
+        set_c_api_last_error(format!("Invalid config: {config}"));
+        return false;
+    };
+
+    let converted = unsafe { &*instance }.convert_with_config(input, config_id, punctuation);
+    if !converted.is_empty() {
+        let mut bytes = std::mem::ManuallyDrop::new(converted.into_bytes());
+        unsafe {
+            output.write(OpenccJiebaUtf8Buffer {
+                data: bytes.as_mut_ptr().cast(),
+                len: bytes.len(),
+                capacity: bytes.capacity(),
+            });
+        }
+    }
+    clear_c_api_last_error();
+    true
+}
+
+/// Releases a result and resets the descriptor without changing the last error.
+///
+/// # Safety
+/// The pointer must be NULL or point to an aligned, exclusively accessed,
+/// initialized descriptor that is empty or holds the original unmodified
+/// result from this library. Do not free a copy of an owning descriptor.
+#[no_mangle]
+pub unsafe extern "C" fn opencc_jieba_utf8_buffer_free(buffer: *mut OpenccJiebaUtf8Buffer) {
+    if let Some(buffer) = unsafe { buffer.as_mut() } {
+        let OpenccJiebaUtf8Buffer {
+            data,
+            len,
+            capacity,
+        } = std::mem::replace(buffer, OpenccJiebaUtf8Buffer::EMPTY);
+        if !data.is_null() {
+            drop(unsafe { Vec::from_raw_parts(data.cast_mut().cast::<u8>(), len, capacity) });
+        }
+    }
 }
 
 /// Classifies Chinese text; returns -1 for NULL arguments or invalid UTF-8.
@@ -1661,6 +1778,142 @@ mod tests {
         }
 
         assert_eq!(result, 2);
+    }
+
+    #[test]
+    fn utf8_buffer_round_trip_and_diagnostics() {
+        let instance = opencc_jieba_new();
+        assert!(!instance.is_null());
+        let input = "汉\0𠀀字";
+        let config = CString::new("S2T").unwrap();
+        let mut output = OpenccJiebaUtf8Buffer::EMPTY;
+        let invalid_config = CString::new("unknown").unwrap();
+        let invalid_utf8 = [0xff_u8, 0];
+        let misaligned_output = (&mut output as *mut OpenccJiebaUtf8Buffer)
+            .cast::<u8>()
+            .wrapping_add(1)
+            .cast();
+        let bytes = input.as_ptr().cast();
+        let name = config.as_ptr();
+
+        unsafe {
+            for (handle, data, len, config, error) in [
+                (
+                    instance.cast_const(),
+                    invalid_utf8.as_ptr().cast(),
+                    1,
+                    name,
+                    "Invalid UTF-8 input",
+                ),
+                (
+                    ptr::null(),
+                    bytes,
+                    input.len(),
+                    name,
+                    "Invalid argument: instance/input is NULL",
+                ),
+                (
+                    instance,
+                    ptr::null(),
+                    1,
+                    name,
+                    "Invalid argument: instance/input is NULL",
+                ),
+                (
+                    instance,
+                    bytes,
+                    usize::MAX,
+                    name,
+                    "Invalid argument: input length exceeds isize::MAX",
+                ),
+                (
+                    instance,
+                    bytes,
+                    input.len(),
+                    ptr::null(),
+                    "Invalid argument: config is NULL",
+                ),
+                (
+                    instance,
+                    bytes,
+                    input.len(),
+                    invalid_utf8.as_ptr().cast(),
+                    "Invalid UTF-8 config string",
+                ),
+                (
+                    instance,
+                    ptr::null(),
+                    0,
+                    invalid_config.as_ptr(),
+                    "Invalid config: unknown",
+                ),
+            ] {
+                assert!(!opencc_jieba_convert_utf8(
+                    handle,
+                    data,
+                    len,
+                    config,
+                    false,
+                    &mut output
+                ));
+                assert!(output.data.is_null());
+                assert_eq!((output.len, output.capacity), (0, 0));
+                assert_eq!(get_c_api_last_error().as_deref(), Some(error));
+            }
+            let other_thread_error = std::thread::spawn(get_c_api_last_error).join().unwrap();
+            assert!(other_thread_error.is_none());
+            assert_eq!(
+                get_c_api_last_error().as_deref(),
+                Some("Invalid config: unknown")
+            );
+
+            for bad_output in [ptr::null_mut(), misaligned_output] {
+                assert!(!opencc_jieba_convert_utf8(
+                    instance,
+                    bytes,
+                    input.len(),
+                    name,
+                    false,
+                    bad_output
+                ));
+                assert_eq!(
+                    get_c_api_last_error().as_deref(),
+                    Some("Invalid output buffer")
+                );
+            }
+            for empty_input in [ptr::null(), bytes] {
+                assert!(opencc_jieba_convert_utf8(
+                    instance,
+                    empty_input,
+                    0,
+                    name,
+                    false,
+                    &mut output
+                ));
+                assert!(output.data.is_null());
+                assert_eq!((output.len, output.capacity), (0, 0));
+                assert!(get_c_api_last_error().is_none());
+            }
+            assert!(opencc_jieba_convert_utf8(
+                instance,
+                bytes,
+                input.len(),
+                name,
+                false,
+                &mut output
+            ));
+            opencc_jieba_delete(instance);
+            assert!(output.capacity >= output.len);
+            assert_eq!(
+                std::slice::from_raw_parts(output.data.cast::<u8>(), output.len),
+                "漢\0𠀀字".as_bytes()
+            );
+            opencc_jieba_utf8_buffer_free(&mut output);
+            opencc_jieba_utf8_buffer_free(&mut output);
+            opencc_jieba_utf8_buffer_free(ptr::null_mut());
+            assert!(output.data.is_null());
+            assert_eq!((output.len, output.capacity), (0, 0));
+        }
     }
 
     #[test]

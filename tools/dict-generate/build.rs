@@ -37,7 +37,7 @@ fn main() {
         env!("CARGO_PKG_VERSION"),
         revision
     );
-    
+
     #[cfg(target_os = "windows")]
     {
         println!("cargo:rerun-if-changed=assets/icon.ico");

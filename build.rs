@@ -1,5 +1,5 @@
-use std::{fs, path::PathBuf};
 use std::collections::BTreeMap;
+use std::{fs, path::PathBuf};
 
 fn generate_hmm_data() {
     let hmm_data = include_str!("src/jieba_rs/hmm.model");
@@ -71,8 +71,12 @@ fn generate_hmm_data() {
         index[(ch - min_char) as usize] = row as u16;
     }
 
-    output.push_str(&format!("pub const HMM_HAN_MIN: char = '\\u{{{HMM_HAN_MIN:X}}}';\n"));
-    output.push_str(&format!("pub const HMM_HAN_MAX: char = '\\u{{{HMM_HAN_MAX:X}}}';\n"));
+    output.push_str(&format!(
+        "pub const HMM_HAN_MIN: char = '\\u{{{HMM_HAN_MIN:X}}}';\n"
+    ));
+    output.push_str(&format!(
+        "pub const HMM_HAN_MAX: char = '\\u{{{HMM_HAN_MAX:X}}}';\n"
+    ));
     output.push_str(&format!("pub const EMIT_MIN_CHAR: u32 = {min_char:#x};\n"));
     output.push_str("pub const EMIT_NONE: u16 = u16::MAX;\n\n");
 
@@ -88,9 +92,15 @@ fn generate_hmm_data() {
     output.push_str("\n];\n\n");
 
     output.push_str("#[allow(clippy::style)]\n");
-    output.push_str(&format!("pub static EMIT_PROBS: [[f64; 4]; {}] = [\n", in_range.len()));
+    output.push_str(&format!(
+        "pub static EMIT_PROBS: [[f64; 4]; {}] = [\n",
+        in_range.len()
+    ));
     for (_, probs) in &in_range {
-        output.push_str(&format!("[{}, {}, {}, {}],\n", probs[0], probs[1], probs[2], probs[3]));
+        output.push_str(&format!(
+            "[{}, {}, {}, {}],\n",
+            probs[0], probs[1], probs[2], probs[3]
+        ));
     }
     output.push_str("];\n\n");
 

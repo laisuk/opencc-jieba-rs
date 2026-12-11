@@ -98,8 +98,7 @@ pub fn create_text_converter<'a>(
             }
         };
 
-        let converted =
-            opencc.convert(normalized.as_ref(), options.config, options.punctuation);
+        let converted = opencc.convert(normalized.as_ref(), options.config, options.punctuation);
 
         if options.detofu {
             opencc.detofu(&converted, DetofuLevel::ExtB)

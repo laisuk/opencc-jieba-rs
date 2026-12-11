@@ -15,16 +15,27 @@
 use std::cmp::Ordering;
 #[derive(Debug, Clone, Copy)]
 pub(super) struct OrderedFloat(pub f64);
-impl PartialEq for OrderedFloat { fn eq(&self, rhs: &Self) -> bool { self.cmp(rhs) == Ordering::Equal } }
+impl PartialEq for OrderedFloat {
+    fn eq(&self, rhs: &Self) -> bool {
+        self.cmp(rhs) == Ordering::Equal
+    }
+}
 impl Eq for OrderedFloat {}
-impl PartialOrd for OrderedFloat { fn partial_cmp(&self, rhs: &Self) -> Option<Ordering> { Some(self.cmp(rhs)) } }
+impl PartialOrd for OrderedFloat {
+    fn partial_cmp(&self, rhs: &Self) -> Option<Ordering> {
+        Some(self.cmp(rhs))
+    }
+}
 impl Ord for OrderedFloat {
     fn cmp(&self, rhs: &Self) -> Ordering {
         match (self.0.is_nan(), rhs.0.is_nan()) {
             (true, true) => Ordering::Equal,
             (true, false) => Ordering::Greater,
             (false, true) => Ordering::Less,
-            (false, false) => self.0.partial_cmp(&rhs.0).expect("non-NaN f64 values are comparable"),
+            (false, false) => self
+                .0
+                .partial_cmp(&rhs.0)
+                .expect("non-NaN f64 values are comparable"),
         }
     }
 }
@@ -39,7 +50,8 @@ impl OrderedFloat {
 #[cfg(test)]
 mod tests {
     use super::OrderedFloat as F;
-    #[test] fn semantics() {
+    #[test]
+    fn semantics() {
         assert_eq!(F(-0.0), F(0.0));
         assert_eq!(F(f64::NAN), F(-f64::NAN));
         assert!(F(f64::NAN) > F(f64::INFINITY));

@@ -330,6 +330,52 @@ Converted Code: 1
 - `opencc_jieba_delete(...)` must be called to free `OpenCC` instance.
 - `opencc_jieba_zho_check(...)` to detect zh-Hant (1), zh-Hans (2), others (0).
 
+### Length-aware UTF-8 conversion
+
+Use `opencc_jieba_convert_utf8()` for an explicit byte range, such as a slice
+of a larger buffer or text containing embedded NULs. Pass the input byte count
+without a trailing terminator, or pass `NULL` with a count of zero. The
+configuration name is a NUL-terminated string such as `"s2t"`.
+
+```c
+/* Uses stdio.h and opencc_jieba_capi.h. */
+static bool write_converted(const void *opencc, FILE *stream) {
+    const char input[] = u8"汉\0𠀀字";
+    opencc_jieba_utf8_buffer_t result = {0};
+    if (!opencc_jieba_convert_utf8(opencc, input, sizeof(input) - 1,
+                                  "s2t", false, &result)) {
+        char *error = opencc_jieba_last_error();
+        if (error) {
+            fprintf(stderr, "%s\n", error);
+            opencc_jieba_free_string(error);
+        }
+        return false;
+    }
+    const bool written = result.len == 0 ||
+                         fwrite(result.data, 1, result.len, stream) == result.len;
+    opencc_jieba_utf8_buffer_free(&result);
+    return written;
+}
+```
+
+The result contains `len` readable bytes and has no guaranteed NUL terminator.
+Keep `data`, `len`, and `capacity` intact until you release the original
+descriptor with `opencc_jieba_utf8_buffer_free()`. Release resets it to
+`{NULL, 0, 0}`, so the same descriptor can be reused or released again.
+Successful empty results also use this empty descriptor. Check the boolean
+return value to distinguish them from failures. Read failure diagnostics on
+the calling thread. A successful call clears that thread's last error.
+
+In C++17, `OpenccJiebaHelper::convert(std::string_view)` borrows the view's byte
+range and returns a `std::string` that preserves embedded NULs. On failure, it
+returns the native diagnostic. Configuration validation applies to empty views
+too. Use `convert_cstr()` for the legacy NUL-terminated path.
+
+Pair the updated C++ helper with a library build that exports
+`opencc_jieba_convert_utf8()` and `opencc_jieba_utf8_buffer_free()`. The C ABI
+number remains `1`, so it does not distinguish older builds that lack these symbols.
+See the [canonical C header](./capi/include/opencc_jieba_capi.h).
+
 ---
 
 ## Project Structure

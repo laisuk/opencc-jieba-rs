@@ -92,10 +92,11 @@ impl PossegData {
 fn parse_posseg_data(data: &str) -> PossegData {
     let mut tags: Vec<Box<str>> = Vec::new();
     let mut start_prob = [MIN_FLOAT; NUM_STATES];
-    let mut trans_prob: Box<[[f64; NUM_STATES]; NUM_STATES]> = vec![[MIN_FLOAT; NUM_STATES]; NUM_STATES]
-        .into_boxed_slice()
-        .try_into()
-        .unwrap();
+    let mut trans_prob: Box<[[f64; NUM_STATES]; NUM_STATES]> =
+        vec![[MIN_FLOAT; NUM_STATES]; NUM_STATES]
+            .into_boxed_slice()
+            .try_into()
+            .unwrap();
     let mut emit_prob: FxHashMap<char, Vec<(u16, f64)>> = FxHashMap::default();
     let mut char_state_tab: FxHashMap<char, Vec<u16>> = FxHashMap::default();
 
@@ -121,7 +122,12 @@ fn parse_posseg_data(data: &str) -> PossegData {
         match section {
             "tags" => {
                 tags = line.split(',').map(|s| s.trim().into()).collect();
-                assert_eq!(tags.len(), NUM_TAGS, "expected {NUM_TAGS} POS tags, got {}", tags.len());
+                assert_eq!(
+                    tags.len(),
+                    NUM_TAGS,
+                    "expected {NUM_TAGS} POS tags, got {}",
+                    tags.len()
+                );
             }
             "start" => {
                 let mut parts = line.splitn(3, ',');
@@ -218,7 +224,10 @@ fn parse_posseg_data(data: &str) -> PossegData {
         let states = states
             .into_iter()
             .map(|s| {
-                let prob = emits.iter().find(|(es, _)| *es == s).map_or(MIN_FLOAT, |&(_, p)| p);
+                let prob = emits
+                    .iter()
+                    .find(|(es, _)| *es == s)
+                    .map_or(MIN_FLOAT, |&(_, p)| p);
                 (s, prob)
             })
             .collect();
@@ -470,14 +479,22 @@ fn viterbi_posseg<'a>(data: &'a PossegData, scratch: &mut Scratch, mut emit: imp
             }
             2 => {
                 // E: end of word
-                let byte_end = if t + 1 < c_len { chars[t + 1].0 } else { str_end };
+                let byte_end = if t + 1 < c_len {
+                    chars[t + 1].0
+                } else {
+                    str_end
+                };
                 let tag = data.tag_str(state_tag(s));
                 emit((word_start, byte_end, tag));
                 last_end = Some(byte_end);
             }
             3 => {
                 // S: single char word
-                let byte_end = if t + 1 < c_len { chars[t + 1].0 } else { str_end };
+                let byte_end = if t + 1 < c_len {
+                    chars[t + 1].0
+                } else {
+                    str_end
+                };
                 let tag = data.tag_str(state_tag(s));
                 emit((chars[t].0, byte_end, tag));
                 last_end = Some(byte_end);
@@ -503,7 +520,9 @@ fn viterbi_posseg<'a>(data: &'a PossegData, scratch: &mut Scratch, mut emit: imp
 #[cfg(test)]
 fn cut_with_pos(sentence: &str) -> Vec<(&str, &'static str)> {
     let mut spans = Vec::new();
-    for_each_span(sentence, |(start, end, tag)| spans.push((&sentence[start..end], tag)));
+    for_each_span(sentence, |(start, end, tag)| {
+        spans.push((&sentence[start..end], tag))
+    });
     spans
 }
 
@@ -548,13 +567,7 @@ mod tests {
 
         assert_eq!(
             formatted,
-            [
-                "我/r",
-                "来/v",
-                "到/v",
-                "北京/ns",
-                "清华大学/nt",
-            ]
+            ["我/r", "来/v", "到/v", "北京/ns", "清华大学/nt",]
         );
     }
 

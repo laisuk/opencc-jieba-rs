@@ -1241,7 +1241,10 @@ mod route_tests {
     fn zero_frequency_suffix_does_not_poison_earlier_scores() {
         let lexicon = "和 50\n和尚 10\n尚未 100\n未 5\n龘龘 0\n龘 0\n";
         let jieba = Jieba::with_dict(&mut lexicon.as_bytes()).unwrap();
-        assert_eq!(words(&jieba, "和尚未龘龘", false), ["和", "尚未", "龘", "龘"]);
+        assert_eq!(
+            words(&jieba, "和尚未龘龘", false),
+            ["和", "尚未", "龘", "龘"]
+        );
     }
 
     #[test]

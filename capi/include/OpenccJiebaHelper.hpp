@@ -17,7 +17,7 @@
 //
 // It preserves the native API's behavior where practical:
 // - Conversion config names are passed through unchanged.
-// - Native failures that return NULL are surfaced through `lastError()`.
+// - When conversion reports a native failure, the helper returns `lastError()`.
 // - Returned native strings and arrays are copied into standard C++ types and
 //   released immediately with the matching C API free function.
 // - Custom Jieba user dictionaries and custom OpenCC conversion dictionaries
@@ -207,20 +207,20 @@ public:
     // Conversion
     // ---------------------------
 
-    // Converts using the stored config and punctuation flag.
+    // Converts the view's UTF-8 bytes using the stored config and punctuation
+    // flag. Embedded NULs are preserved. On failure, returns lastError().
+    // Requires the length-aware exports in the linked C API library.
     [[nodiscard]] std::string convert(const std::string_view input) const {
-        if (input.empty()) return {};
         return convertByName(input, config_, punctuationEnabled_);
     }
 
-    // Converts using an explicit config and punctuation setting without
-    // changing the stored state.
+    // Uses the same byte-range and error handling with an explicit config and
+    // punctuation setting. The config is validated even when input is empty.
     [[nodiscard]] std::string convert(
         const std::string_view input,
         const std::string_view config,
         const bool punctuation = false
     ) const {
-        if (input.empty()) return {};
         return convertByName(input, config, punctuation);
     }
 
@@ -642,8 +642,17 @@ private:
         const std::string_view config,
         const bool punctuation
     ) const {
-        const std::string in(input);
-        return convertByNameCstr(in.c_str(), config, punctuation);
+        const std::string cfg(config);
+        opencc_jieba_utf8_buffer_t buffer{};
+        const std::unique_ptr<opencc_jieba_utf8_buffer_t,
+                              decltype(&opencc_jieba_utf8_buffer_free)>
+            output(&buffer, opencc_jieba_utf8_buffer_free);
+        if (!opencc_jieba_convert_utf8(
+                instance_, input.data(), input.size(), cfg.c_str(), punctuation, &buffer)) {
+            return takeLastErrorText();
+        }
+        if (buffer.len == 0) return {};
+        return {buffer.data, buffer.len};
     }
 
     [[nodiscard]] std::string convertByNameCstr(

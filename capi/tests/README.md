@@ -29,3 +29,17 @@ c++ -std=c++17 -Wall -Wextra -Werror -I capi/include capi/tests/normalize_unicod
 LD_LIBRARY_PATH=target/debug target/debug/normalize_unicode_compat_c
 LD_LIBRARY_PATH=target/debug target/debug/normalize_unicode_compat_cpp
 ```
+
+Use the same commands with `utf8_buffer` in place of `add_word` to check
+length-aware conversion from C11 and C++17.
+
+To compare legacy and length-aware calls against the Release library on Linux:
+
+```sh
+cargo build -p opencc_jieba_capi --release --locked
+c++ -O3 -std=c++17 -I capi/include capi/benchmarks/convert_utf8.cpp -L target/release -lopencc_jieba_capi -o target/release/convert_utf8_bench
+LD_LIBRARY_PATH=target/release target/release/convert_utf8_bench
+```
+
+The benchmark verifies equal output before timing. It includes conversion and
+buffer release and reports the median of seven samples per API and input size.

@@ -8,6 +8,22 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [0.9.2-pre] - Unreleased
 
+### Added
+
+- Added `opencc_jieba_convert_utf8()` and `opencc_jieba_utf8_buffer_free()`
+  for explicit-length UTF-8 conversion, including embedded NULs, supplementary
+  Unicode, and empty input. The Rust-owned result carries a pointer, byte length,
+  and capacity. The new exports are additive and the C ABI number stays at 1.
+- Added Rust, C11, and C++17 regression coverage for UTF-8 validation, argument
+  handling, output ownership, and repeated release.
+
+### Changed
+
+- Routed `OpenccJiebaHelper::convert(std::string_view)` through the new C API.
+  It reports conversion failures through the thread-local diagnostic, including
+  invalid configuration names on empty input. Rebuilt callers need a library
+  that exports the new functions. `convert_cstr()` still uses the legacy C entry point.
+
 ### Fixed
 
 - Excluded zero-frequency Jieba entries from route scoring while preserving
@@ -16,6 +32,10 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Performance
 
+- Removed the C++ input string copy and the intermediate Rust `CString` on the
+  length-aware path. In the Windows x64 Release C API benchmark, median conversion
+  and release time fell from 816.44 ns to 771.42 ns for 48 bytes (5.51%) and from
+  520.89 µs to 502.45 µs for 96 KiB (3.54%).
 - Deferred POS tagging in TF-IDF and TextRank. Both extractors return early
   for a zero result limit, tag each distinct eligible word at most once when
   filtering by POS, and tag only selected results when there is no POS filter.
