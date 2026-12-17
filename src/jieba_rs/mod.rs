@@ -365,7 +365,12 @@ impl Jieba {
     /// Create a new instance with dict
     pub fn with_dict<R: BufRead>(dict: &mut R) -> Result<Self, Error> {
         let mut instance = Self::empty();
-        instance.load_dict(dict)?;
+        // A failed constructor drops its private instance, so it can stream
+        // entries directly without staging the embedded lexicon.
+        Self::read_dict(dict, |word, freq, tag| {
+            instance.load_entry(word, freq, tag, true);
+        })?;
+        instance.finish_load();
         Ok(instance)
     }
 
@@ -492,6 +497,7 @@ impl Jieba {
     ///
     /// This function reads from a `BufRead` source, parsing each line as a dictionary entry. Each entry
     /// is expected to contain a word, its frequency, and optionally a tag.
+    /// A read or parse error leaves the dictionary unchanged.
     ///
     /// # Type Parameters
     ///
@@ -512,33 +518,44 @@ impl Jieba {
     /// * There is an issue reading from the provided `BufRead` source.
     /// * A line in the dictionary file contains invalid frequency data (not a valid integer).
     pub fn load_dict<R: BufRead>(&mut self, dict: &mut R) -> Result<(), Error> {
-        let mut buf = String::new();
-        self.total = 0;
+        // Store pending words and tags together to avoid allocating per entry.
+        let mut text = String::new();
+        let mut entries = Vec::new();
+        Self::read_dict(dict, |word, freq, tag| {
+            let word_start = text.len();
+            text.push_str(word);
+            let tag_start = text.len();
+            text.push_str(tag);
+            entries.push((word_start..tag_start, tag_start..text.len(), freq));
+        })?;
+        for (word, tag, freq) in entries {
+            self.load_entry(&text[word], freq, &text[tag], true);
+        }
+        self.finish_load();
+        Ok(())
+    }
 
+    fn read_dict(
+        dict: &mut impl BufRead,
+        mut entry: impl FnMut(&str, usize, &str),
+    ) -> Result<(), Error> {
+        let mut buf = String::new();
         let mut line_no = 0;
         while dict.read_line(&mut buf)? > 0 {
-            {
-                line_no += 1;
-                let mut iter = buf.split_whitespace();
-                if let Some(word) = iter.next() {
-                    let freq = iter
-                        .next()
-                        .map(|x| {
-                            x.parse::<usize>().map_err(|e| {
-                                Error::InvalidDictEntry(format!(
-                                    "line {line_no} `{buf}` frequency {x} is not a valid integer: {e}"
-                                ))
-                            })
-                        })
-                        .unwrap_or(Ok(0))?;
-                    let tag = iter.next().unwrap_or("");
-                    self.load_entry(word, freq, tag, true);
-                }
+            line_no += 1;
+            let mut iter = buf.split_whitespace();
+            if let Some(word) = iter.next() {
+                let freq = iter.next().map_or(Ok(0), |x| {
+                    x.parse::<usize>().map_err(|e| {
+                        Error::InvalidDictEntry(format!(
+                            "line {line_no} `{buf}` frequency {x} is not a valid integer: {e}"
+                        ))
+                    })
+                })?;
+                entry(word, freq, iter.next().unwrap_or(""));
             }
             buf.clear();
         }
-        self.finish_load();
-
         Ok(())
     }
 
@@ -625,7 +642,7 @@ impl Jieba {
         }
     }
 
-    /// Push every dictionary word of `block` as a token, in position order.
+    /// Push dictionary matches and uncovered scalars in position order.
     fn cut_all_tokens<'a>(
         &self,
         block: &'a str,
@@ -634,22 +651,37 @@ impl Jieba {
         block_unicode_start: usize,
         tokens: &mut Vec<Token<'a>>,
     ) {
-        // The trie walk visits the words in output order, so the tokens
-        // come straight from it.
         let byte_offset_in_sentence = block.as_ptr() as usize - base;
-        self.trie
-            .for_each_prefix_at_every_char(chars, |idx, end, _| {
-                let byte_start = chars[idx].0 as usize;
-                let word = &block[byte_start..Self::byte_at(block, chars, end)];
-                let bs = byte_offset_in_sentence + byte_start;
+        // The first position that has no token covering it yet.
+        let mut covered = 0;
+        for (pos, &(byte_start, _)) in chars.iter().enumerate() {
+            self.trie.prefetch_second_step(chars, pos + trie::LOOKAHEAD);
+            let byte_start = byte_start as usize;
+            let start = block_unicode_start + pos;
+            let mut emit = |end| {
+                let byte_end = Self::byte_at(block, chars, end);
                 tokens.push(Token {
-                    word,
-                    start: block_unicode_start + idx,
+                    word: &block[byte_start..byte_end],
+                    start,
                     end: block_unicode_start + end,
-                    byte_start: bs,
-                    byte_end: bs + word.len(),
+                    byte_start: byte_offset_in_sentence + byte_start,
+                    byte_end: byte_offset_in_sentence + byte_end,
                 });
+            };
+            // Prefixes arrive shortest first, so the last end is enough
+            // to update coverage. With no match, longest_end stays at pos.
+            let mut longest_end = pos;
+            self.trie.for_each_prefix_at(chars, pos, |end, _| {
+                emit(end);
+                longest_end = end;
             });
+            if longest_end > covered {
+                covered = longest_end;
+            } else if pos == covered {
+                emit(pos + 1);
+                covered = pos + 1;
+            }
+        }
     }
 
     /// Emit the word spanning characters `x..y` of `block` with `word_id`.
@@ -932,7 +964,7 @@ impl Jieba {
         tokens
     }
 
-    /// Cut the input text, return all possible words
+    /// Return all dictionary matches and individual CJK scalars outside their coverage.
     ///
     /// ## Params
     ///
@@ -1226,6 +1258,93 @@ mod route_tests {
 
     fn words<'a>(jieba: &Jieba, text: &'a str, hmm: bool) -> Vec<&'a str> {
         jieba.cut(text, hmm).into_iter().map(|t| t.word).collect()
+    }
+
+    #[test]
+    fn cut_all_fills_only_uncovered_cjk_scalars() {
+        let lexicon = "中國人 9 n\n中國 8 n\n國 4 n\n𠀁華 7 n\n";
+        let jieba = Jieba::with_dict(&mut lexicon.as_bytes()).unwrap();
+        let actual: Vec<_> = jieba
+            .cut_all("A𠀀中國人龘𠀁華𠀂!B")
+            .into_iter()
+            .map(|t| (t.word, t.start, t.end, t.byte_start, t.byte_end))
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                ("A", 0, 1, 0, 1),
+                ("𠀀", 1, 2, 1, 5),
+                ("中國", 2, 4, 5, 11),
+                ("中國人", 2, 5, 5, 14),
+                ("國", 3, 4, 8, 11),
+                ("龘", 5, 6, 14, 17),
+                ("𠀁華", 6, 8, 17, 24),
+                ("𠀂", 8, 9, 24, 28),
+                ("!", 9, 10, 28, 29),
+                ("B", 10, 11, 29, 30),
+            ]
+        );
+        let empty: Vec<_> = Jieba::empty()
+            .cut_all("甲𠀀")
+            .into_iter()
+            .map(|t| t.word)
+            .collect();
+        assert_eq!(empty, ["甲", "𠀀"]);
+    }
+
+    #[test]
+    fn dictionary_load_is_atomic_on_parse_and_read_errors() {
+        use std::io::{BufReader, Read};
+
+        let mut jieba = Jieba::with_dict(&mut "中國 10 ns\n華 4 n\n".as_bytes()).unwrap();
+        let prefix = "中國 99 ignored\n華語 80 new_tag\n";
+        let before = jieba.clone();
+        let malformed = format!("{prefix}\n壞 nope\n");
+        let error = jieba.load_dict(&mut malformed.as_bytes()).unwrap_err();
+        assert!(matches!(error, Error::InvalidDictEntry(ref msg)
+            if msg.starts_with("line 4 `壞 nope\n` frequency nope is not a valid integer: ")));
+
+        struct FailingReader;
+        impl Read for FailingReader {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("injected read failure"))
+            }
+        }
+        let mut reader = BufReader::new(prefix.as_bytes().chain(FailingReader));
+        let error = jieba.load_dict(&mut reader).unwrap_err();
+        assert!(matches!(error, Error::Io(ref err) if err.to_string() == "injected read failure"));
+
+        let invalid_utf8 = [prefix.as_bytes(), b"\xff\n"].concat();
+        let error = jieba.load_dict(&mut invalid_utf8.as_slice()).unwrap_err();
+        assert!(
+            matches!(error, Error::Io(ref err) if err.kind() == std::io::ErrorKind::InvalidData)
+        );
+
+        assert_eq!(jieba.total, before.total);
+        assert_eq!(jieba.log_total, before.log_total);
+        assert_eq!(jieba.log_freqs, before.log_freqs);
+        assert_eq!(jieba.tags, before.tags);
+        assert_eq!(jieba.tag_ids, before.tag_ids);
+        assert!(!jieba.has_word("華語"));
+        assert_eq!(jieba.tag("中國華語", true), before.tag("中國華語", true));
+
+        let valid = format!("{prefix}華語 40 ignored\n廣東 7 new_tag\n零\n");
+        jieba.load_dict(&mut valid.as_bytes()).unwrap();
+        assert_eq!(jieba.total, 150);
+        assert_eq!(jieba.get_word_freq("華語", 0), 40);
+        assert!(jieba.has_word("零"));
+        assert_eq!(jieba.get_word_freq("零", 1), 0);
+        assert_eq!(
+            jieba
+                .tag("中國華語廣東", false)
+                .iter()
+                .map(|t| t.tag)
+                .collect::<Vec<_>>(),
+            ["ns", "new_tag", "new_tag"]
+        );
+        assert!(!jieba.tag_ids.contains_key("ignored"));
+        jieba.add_word("中國", Some(1), None);
+        assert_eq!(jieba.total, 52);
     }
 
     #[test]

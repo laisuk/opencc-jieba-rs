@@ -201,6 +201,7 @@ impl CharTrie {
     /// each character of a text), position by position and shortest word
     /// first within a position. `end_index` is the index of the character
     /// after the word.
+    #[cfg(test)]
     pub(crate) fn for_each_prefix_at_every_char(
         &self,
         chars: &[(u32, char)],

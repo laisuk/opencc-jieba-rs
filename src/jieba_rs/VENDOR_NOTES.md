@@ -327,6 +327,157 @@ Final validation on Rust 1.75.0:
 - Workspace, all features: 414 passed, 5 ignored.
 - `git diff --check`: passed.
 
+## Selective upstream backports — jieba-rs v0.12.1
+
+The comparison baseline for this backport is the private implementation at
+`450feeb`. The [upstream release diff](https://github.com/messense/jieba-rs/compare/v0.12.0...v0.12.1)
+was reviewed commit by commit. The combined Hans/Hant lexicon, HMM, POS and
+IDF assets, CharTrie, direct route scoring and thread-local scratch are unchanged.
+
+- [#180](https://github.com/messense/jieba-rs/commit/30ec67a) makes
+  `load_dict` read and parse every entry before applying any changes.
+  Pending words and tags share a single string buffer. Replay preserves the
+  original order, last frequency, and original or first tag for duplicate keys.
+  Read, UTF-8 and frequency parse errors leave entries, tag internment and
+  route totals unchanged. `with_dict` streams through the shared parser into
+  a private instance that is dropped on failure, keeping embedded initialization
+  free of staging allocations.
+- [#182](https://github.com/messense/jieba-rs/commit/62d3408) adds one scalar
+  token for each uncovered CJK position in `cut_all`, including supplementary
+  ideographs. The forward CharTrie walk still emits every dictionary match in
+  its original order. Fallbacks fill gaps in the union of those matches and
+  carry both UTF-8 and scalar offsets. Non-CJK block handling is unchanged.
+- [#181](https://github.com/messense/jieba-rs/commit/7b2e643) was declined.
+  Zero frequency already excludes a record from route scoring. Making it
+  logically absent would also change `has_word`, remove existing exhaustive
+  matches and search n-grams, and let the HMM rejoin runs that a zero-frequency
+  entry currently keeps split. Direct dictionary loads also create such records
+  when frequency is omitted. POS and both keyword extractors still use exact
+  record lookup for tags, including zero-frequency records. Even with that
+  metadata lookup preserved, changing the HMM token stream could change POS
+  outputs, keyword candidates, TF-IDF counts and TextRank co-occurrence edges.
+- [#179](https://github.com/messense/jieba-rs/commit/05b7c30) contributed
+  the simpler error matching and a regression test for display and source.
+  Its dictionary split, SIMD and scratch rewrites, POS binary loading,
+  keyword rewrites and C API refactors were declined. The POS binary loader's
+  unchecked UTF-8 path relies on an upstream build-time guarantee for an asset
+  format the private vendor does not use. The other refactors cross the local
+  tokenizer, ranking or FFI boundaries and require separate evaluation.
+
+The Rust 1.75.0 release comparison used `jieba_baseline --direct-route-snapshot`.
+Across 512 generated inputs and six fixed fixtures per dictionary or model
+setup, all ordinary cuts, streaming cuts, search results and POS tags matched
+the baseline with HMM on and off. Of 2,590 exhaustive vectors, 2,300 changed.
+The differences were 176,246 added singletons, with existing matches and their
+order preserved. The comparison checked complete coverage and exact byte and
+scalar offsets. All 560 conversion outputs matched across the 20 configurations,
+both punctuation settings and one- and four-worker pools. A separate 432-vector
+comparison found exact keyword order, tags and weight bits for both extractors
+with HMM on and off, three POS filters and four result limits.
+The additional `--review-snapshot` corpus comparison, including the 3.29 MB
+novel and the one- and four-worker segmentation wrappers, matched for all
+operations except five exhaustive vectors.
+
+A Windows x64 Rust 1.75.0 release probe timed `load_dict` on a fresh empty
+instance with generated UTF-8 user entries. Timings are medians of three
+interleaved runs of seven batches. Requested bytes include reallocations.
+The input staging buffers are dropped at the end of each load.
+
+| Entries | Baseline → atomic load | Allocation calls | Requested bytes |
+|--------:|-----------------------:|-----------------:|----------------:|
+| 16      | 2.60 → 2.85 µs        | 12 → 21          | 904 → 2,654 |
+| 10,000  | 1.85 → 1.93 ms        | 36 → 64          | 1,278,088 → 2,916,318 |
+
+The Windows x64 release `jieba_baseline --review` comparison took one
+seven-batch median per build and workload. All seven exhaustive fixtures had
+identical allocation counts and requested bytes. The novel used the local
+3.29 MB `ChangFeng_Simp.txt` corpus.
+
+| `cut_all` fixture | Baseline → backport | Time change |
+|-------------------|--------------------:|------------:|
+| Simplified novel  | 60.55 → 63.70 ms    | +5.2% |
+| Traditional      | 313.85 → 322.32 µs  | +2.7% |
+| Mixed            | 126.74 → 115.20 µs  | −9.1% |
+| OOV              | 34.81 → 41.23 µs    | +18.4% |
+| Uninterrupted    | 85.76 → 96.91 µs    | +13.0% |
+| ASCII connectors | 28.64 → 28.68 µs    | +0.1% |
+| Short Simplified | 0.61 → 0.66 µs      | +8.2% |
+
+Median changes across ordinary cut, search, wrapper cut and conversion rows
+were within 1.3%, with wider individual timing differences. Allocation
+counts and bytes matched outside eight four-worker wrapper cut rows, where
+requests varied in both directions. The single before/after run provides a
+spot check of performance and allocation behavior.
+
+Rust 1.75.0 validation, including doctests, passed with default features
+(300 passed, 4 ignored), no default features (264 passed, 4 ignored), and
+all workspace features (418 passed, 5 ignored).
+
+### Exhaustive cut performance follow-up
+
+`cut_all` now updates coverage once per CJK start position. The Trie
+still visits every prefix, shortest first, so the last match supplies the
+furthest end at that position. Every match shares the byte and scalar start
+offsets computed for that position. A position at the coverage boundary
+with no match emits one fallback immediately. The existing Trie walk,
+prefetch distance and scratch buffers are reused.
+
+The Windows host denied CPU sampling through WPR (`0xc5585011`). Profiling
+used controlled release ablations with Rust 1.75.0, fat LTO and one codegen
+unit. The timing harness used the seven existing `--review` fixtures, warmed
+each implementation, then interleaved batches with rotated and reversed
+order. The table gives medians from the 11-batch confirmation run. A separate
+11-batch run also reduced the median on every fixture. The confirmation run
+was faster than the initial #182 implementation in 74 of 77 paired batches.
+Warmed allocation counts and requested bytes matched all three
+implementations on every fixture.
+
+| Fixture | Pre-#182 → corrected tokens | Pre-#182 µs | Initial #182 µs | Optimized µs | vs. initial #182 |
+|---|---:|---:|---:|---:|---:|
+| Novel | 1,456,150 → 1,456,178 | 62,813.80 | 67,507.10 | 64,399.90 | −4.6% |
+| Traditional | 19,200 → 19,200 | 363.57 | 383.67 | 360.75 | −6.0% |
+| Mixed | 13,312 → 13,568 | 115.14 | 124.24 | 113.99 | −8.3% |
+| OOV | 4,608 → 5,376 | 33.20 | 42.99 | 37.64 | −12.4% |
+| Uninterrupted | 12,288 → 12,288 | 87.21 | 107.22 | 91.14 | −15.0% |
+| ASCII connectors | 4,096 → 4,096 | 28.18 | 29.40 | 28.12 | −4.3% |
+| Short Simplified | 75 → 75 | 0.631 | 0.715 | 0.629 | −11.9% |
+
+The ASCII connector fixture bypasses the CJK loop and serves as a timing
+control. Absolute timings varied between runs, particularly for the
+traditional, mixed and uninterrupted fixtures.
+
+- **Coverage and fallback.** The fully covered uninterrupted fixture
+  had a 20.01 µs regression before optimization with identical output.
+  The new loop recovered 16.08 µs. Suppressing fallback pushes in the
+  optimized loop, while advancing coverage as usual, reduced the OOV median
+  from 37.64 to 34.88 µs and dropped 768 tokens. The equivalent fully covered
+  control was 91.14 versus 90.17 µs. These ablations estimate the cost of
+  materializing the extra output and include compiler code layout effects.
+- **Traversal and emission.** The exploratory Trie-only sink counted spans
+  while leaving block decoding and non-CJK handling in place. On uninterrupted
+  text it took 47.72 µs against 87.87 µs for the initial corrected implementation.
+  That gap includes coverage, byte and scalar offset calculation, slicing and
+  output writes. Removing prefetch improved some short fixtures but slowed the
+  novel by about 6% in exploration, so the existing prefetch stayed.
+- **Byte offsets and callbacks.** Calculating the absolute byte end directly
+  in the old per-match callback gave mixed results. Forcing the outer Trie
+  callback inline and outlining the fallback loop as cold also gave mixed or
+  small gains. Updating coverage per start without sharing start offsets had
+  little effect. Duplicating the match and fallback emitters performed
+  similarly to the shared emitter in the first interleaved run. A branchless
+  maximum per position gave up gains on mixed and short text. These variants
+  were dropped.
+
+The full `--direct-route-snapshot` matched the initial #182 implementation
+byte for byte across 23,870 lines. This includes all exhaustive tokens,
+their byte and scalar offsets, zero-frequency matches, supplementary-plane
+CJK coverage, and the one- and four-worker conversion matrix.
+The additional corpus comparison against pre-#182 reproduced the same five
+exhaustive-vector differences as the initial backport.
+Rust 1.75.0 retests passed for default features (300 tests), no default
+features (264 tests), and all workspace features (418 tests), including
+doctests.
+
 ## Segmentation performance
 
 - `cut_for_search()` advances UTF-8 byte offsets and Unicode scalar offsets

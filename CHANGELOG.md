@@ -6,7 +6,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [0.9.2-pre] - Unreleased
+## [0.9.2] - Unreleased
 
 ### Added
 
@@ -23,12 +23,19 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   It reports conversion failures through the thread-local diagnostic, including
   invalid configuration names on empty input. Rebuilt callers need a library
   that exports the new functions. `convert_cstr()` still uses the legacy C entry point.
+- Updated curated Unicode Compatibility mapping table and dictionary data.
 
 ### Fixed
 
 - Excluded zero-frequency Jieba entries from route scoring while preserving
   dictionary membership. Positions without an eligible match still fall back
   to a single character at frequency 1.
+- Made Jieba's `load_dict()` atomic. Read errors, invalid UTF-8, and invalid
+  frequencies leave the existing dictionary unchanged. Duplicate entries
+  still update the frequency and retain the original POS tag.
+- Fixed Jieba's `cut_all()` to emit each CJK scalar left uncovered by
+  dictionary matches, including supplementary-plane characters. Overlapping
+  matches retain their order and all tokens carry exact byte and scalar offsets.
 
 ### Performance
 
@@ -45,12 +52,20 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   scoring, tie-breaking, and the three-position Trie lookahead. In the Windows
   release benchmarks, ordinary cuts took 8–25% less time and retained scratch
   fell 44% on the long overlapping-prefix fixture.
+- Reduced coverage tracking in `cut_all()` by updating it once per start
+  position and sharing start offsets across overlapping matches. Compared
+  with the initial OOV fix, median time fell 15.0% on fully covered
+  uninterrupted text and 12.4% on the OOV fixture. Allocation counts and
+  requested bytes matched across all seven benchmark fixtures.
 
 ### Documentation
 
 - Recorded the selective Jieba backports, exact-output checks, and benchmark
   results in [the vendor notes](src/jieba_rs/VENDOR_NOTES.md). The evaluated
   thread-local POS cache was declined.
+- Documented the selective Jieba v0.12.1 backports, release parity checks,
+  and exhaustive-cut performance experiments in
+  [the vendor notes](src/jieba_rs/VENDOR_NOTES.md#selective-upstream-backports--jieba-rs-v0121).
 
 ---
 
