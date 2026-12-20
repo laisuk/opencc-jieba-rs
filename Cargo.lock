@@ -242,7 +242,6 @@ name = "dict-generate"
 version = "0.9.2"
 dependencies = [
  "clap",
- "clap_lex",
  "opencc-jieba-rs",
  "opencc-tool-common",
  "toml 0.8.23",
@@ -576,7 +575,6 @@ name = "opencc-jieba"
 version = "0.9.2"
 dependencies = [
  "clap",
- "clap_lex",
  "crc32fast",
  "encoding_rs",
  "encoding_rs_io",
