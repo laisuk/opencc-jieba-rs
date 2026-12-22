@@ -6,7 +6,7 @@ import ctypes as C
 from pathlib import Path
 from .opencc_jieba_rs import OpenCC as _LegacyOpenCC
 
-from typing import Any, Dict, List, Literal, NoReturn, Optional, Tuple, TypeVar, TypedDict, Union, overload
+from typing import Any, Dict, List, Literal, NamedTuple, NoReturn, Optional, Tuple, TypeVar, TypedDict, Union, overload
 import sys
 
 if sys.version_info >= (3, 15):
@@ -79,6 +79,18 @@ class UserDictEntry(_UserDictEntryRequired, total=False):
     tag: str
 
 
+class Token(NamedTuple):
+    """Owned, zero-based, end-exclusive offsets into the original text.
+
+    ``start`` and ``end`` index Unicode scalar values (Python string indices).
+    ``byte_start`` and ``byte_end`` index its UTF-8 encoding.
+    """
+    start: int
+    end: int
+    byte_start: int
+    byte_end: int
+
+
 class _Pair(C.Structure):
     _fields_ = [("source", C.c_char_p), ("target", C.c_char_p)]
 
@@ -90,6 +102,15 @@ class _Spec(C.Structure):
 
 class _Entry(C.Structure):
     _fields_ = [("word", C.c_char_p), ("freq", C.c_size_t), ("tag", C.c_char_p)]
+
+
+class _TokenRecord(C.Structure):
+    _fields_ = [("start", C.c_size_t), ("end", C.c_size_t),
+                ("byte_start", C.c_size_t), ("byte_end", C.c_size_t)]
+
+
+class _TokenBuffer(C.Structure):
+    _fields_ = [("data", C.POINTER(_TokenRecord)), ("len", C.c_size_t), ("capacity", C.c_size_t)]
 
 
 def _utf8(value: str) -> bytes:
@@ -144,6 +165,9 @@ class OpenCC(_LegacyOpenCC):
         # Older bundled platform libraries may predate this additive export.
         if hasattr(self.lib, "opencc_jieba_normalize_unicode_compat"):
             signatures["normalize_unicode_compat"] = (p, [p, s])
+        if hasattr(self.lib, "opencc_jieba_tokenize") and hasattr(self.lib, "opencc_jieba_token_buffer_free"):
+            signatures["tokenize"] = (b, [p, s, n, C.c_uint32, b, C.POINTER(_TokenBuffer)])
+            signatures["token_buffer_free"] = (None, [C.POINTER(_TokenBuffer)])
         for name, (result, args) in signatures.items():
             fn = getattr(self.lib, "opencc_jieba_" + name)
             fn.restype, fn.argtypes = result, args
@@ -299,6 +323,43 @@ class OpenCC(_LegacyOpenCC):
     @override
     def jieba_cut_all(self, text: str) -> List[str]:
         return self._array("cut_all", self.opencc_instance, _utf8(text))
+
+    def tokenize(self, text: str, mode: str = "default", hmm: bool = True) -> List[Token]:
+        """Return offset records in Jieba emission order, including Search overlaps.
+
+        Modes are ``"default"`` and ``"search"`` (case-insensitive). Embedded
+        NULs are supported. Use ``text[token.start:token.end]`` to retrieve a
+        word, or the byte offsets to slice ``text.encode("utf-8")``. Requires
+        a native library exporting both tokenization and token-buffer release.
+        """
+        if not isinstance(text, str):
+            raise TypeError("Expected a string")
+        if not isinstance(mode, str):
+            raise TypeError("Tokenize mode must be a string")
+        mode = mode.lower()
+        if mode not in ("default", "search"):
+            raise ValueError(f"Unsupported tokenize mode: {mode}")
+        if not (hasattr(self.lib, "opencc_jieba_tokenize") and
+                hasattr(self.lib, "opencc_jieba_token_buffer_free")):
+            raise RuntimeError(
+                "The native library lacks tokenization or token-buffer release; "
+                "rebuild or update the bundled native library."
+            )
+
+        encoded = text.encode("utf-8")
+        output = _TokenBuffer()
+        try:
+            if not self.lib.opencc_jieba_tokenize(
+                    self.opencc_instance, encoded, len(encoded),
+                    0 if mode == "default" else 1, hmm, C.byref(output)):
+                self._error()
+            result: List[Token] = []
+            for i in range(output.len):
+                token = output.data[i]
+                result.append(Token(token.start, token.end, token.byte_start, token.byte_end))
+            return result
+        finally:
+            self.lib.opencc_jieba_token_buffer_free(C.byref(output))
 
     @override
     def jieba_tag(self, text: str, hmm: bool = True) -> List[Tuple[str, str]]:
@@ -526,4 +587,4 @@ class OpenCC(_LegacyOpenCC):
         return cc
 
 
-__all__ = ["OpenCC", "CustomDictSpec", "CustomDictFileSpec", "UserDictEntry"]
+__all__ = ["OpenCC", "Token", "CustomDictSpec", "CustomDictFileSpec", "UserDictEntry"]
