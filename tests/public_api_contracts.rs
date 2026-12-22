@@ -30,14 +30,22 @@ fn segmentation_uses_jieba_boundaries_instead_of_opencc_delimiters() {
 }
 
 #[test]
-fn segmentation_matches_serial_jieba_across_threshold_and_threads() {
+fn segmentation_and_tokenization_match_serial_jieba_across_threshold_and_threads() {
+    use opencc_jieba_rs::TokenizeMode;
+
     let mut cc = OpenCC::new();
     cc.add_word("甲-乙", Some(100_000), Some("nz")).unwrap();
     cc.add_word("Alpha-beta_42", Some(100_000), Some("eng"))
         .unwrap();
     let sample = "南京市长江大桥與軟體，甲-乙 Alpha-beta_42 C++ abc\ndef\r\n𠀀🙂\t!";
-    let mut inputs = vec![String::new(), sample.to_owned(), "甲".repeat(1800)];
-    for size in [4999, 5000, 5001, 16384] {
+    let mut inputs = vec![
+        String::new(),
+        sample.to_owned(),
+        "甲".repeat(5500),
+        "Alpha-beta_42".repeat(1300),
+        "🙂\r\n".repeat(2800),
+    ];
+    for size in [4999, 5000, 5001, 16383, 16384, 16385] {
         let mut input = sample.repeat(size / sample.len());
         input.push_str(&"x".repeat(size - input.len()));
         assert_eq!(input.len(), size);
@@ -51,6 +59,11 @@ fn segmentation_matches_serial_jieba_across_threshold_and_threads() {
             .unwrap();
         pool.install(|| {
             for input in &inputs {
+                let scalar_bytes: Vec<_> = input
+                    .char_indices()
+                    .map(|(byte, _)| byte)
+                    .chain(std::iter::once(input.len()))
+                    .collect();
                 let full: Vec<_> = cc
                     .jieba
                     .cut_all(input)
@@ -59,6 +72,23 @@ fn segmentation_matches_serial_jieba_across_threshold_and_threads() {
                     .collect();
                 assert_eq!(cc.jieba_cut_all(input), full);
                 for hmm in [false, true] {
+                    for mode in [TokenizeMode::Default, TokenizeMode::Search] {
+                        let expected = cc.jieba.tokenize(input, mode, hmm);
+                        let actual = cc.tokenize(input, mode, hmm);
+                        assert_eq!(
+                            actual,
+                            expected,
+                            "{threads} workers, {} bytes, {mode:?}, HMM={hmm}",
+                            input.len()
+                        );
+                        for (token, serial) in actual.iter().zip(&expected) {
+                            let slice = &input[token.byte_start..token.byte_end];
+                            assert_eq!(token.word.as_ptr(), slice.as_ptr());
+                            assert_eq!(token.word.as_ptr(), serial.word.as_ptr());
+                            assert_eq!(scalar_bytes[token.start], token.byte_start);
+                            assert_eq!(scalar_bytes[token.end], token.byte_end);
+                        }
+                    }
                     let cut: Vec<_> = cc
                         .jieba
                         .cut(input, hmm)

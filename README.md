@@ -163,7 +163,11 @@ fast paths do not change those signatures. The C ABI remains version 1.
 ### Tokenization with offsets
 
 `OpenCC::tokenize()` returns borrowed `Token` records using the active Jieba dictionary
-and the requested HMM setting. It directly tokenizes the original input.
+and the requested HMM setting. It preserves exact serial Jieba output, including
+token order and original input offsets. Inputs of at least 16,384 UTF-8 bytes (16 KiB) may
+be processed in parallel at independent Jieba run boundaries when multiple Rayon
+workers are available. The chunk target is 2 KiB; other segmentation and conversion
+APIs retain their 5,000-byte parallel threshold.
 
 ```rust
 use opencc_jieba_rs::{OpenCC, TokenizeMode};

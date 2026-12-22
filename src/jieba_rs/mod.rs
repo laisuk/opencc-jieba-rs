@@ -240,8 +240,6 @@ pub(crate) enum BoundaryPolicy {
 
 pub(crate) struct SegmentationChunk {
     pub(crate) bytes: std::ops::Range<usize>,
-    // Retained for offset-bearing tokenization; owned segmentation only needs bytes.
-    #[allow(dead_code)]
     pub(crate) scalar_start: usize,
 }
 
@@ -1018,6 +1016,8 @@ impl Jieba {
 
     /// Emit each word and its Unicode length while segmentation scratch is borrowed.
     /// The callback must not call a segmentation method on this thread.
+    // Keyword extractors retain borrowed words after the callback returns.
+    //noinspection RsNeedlessLifetimes
     pub(crate) fn cut_words<'a>(
         &self,
         sentence: &'a str,

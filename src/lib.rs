@@ -231,7 +231,10 @@
 //! Conversion retains its existing delimiter splitting.
 //!
 //! Use [`OpenCC::tokenize`] for borrowed tokens from the active Jieba dictionary.
-//! It delegates directly to Jieba on the original input.
+//! It preserves exact serial Jieba token order and original input offsets.
+//! Inputs of at least 16,384 UTF-8 bytes (16 KiB) may be processed in parallel at
+//! independent Jieba run boundaries when multiple Rayon workers are available.
+//! Other segmentation and conversion APIs retain the 5,000-byte threshold.
 //!
 //! ```rust
 //! use opencc_jieba_rs::{OpenCC, TokenizeMode};

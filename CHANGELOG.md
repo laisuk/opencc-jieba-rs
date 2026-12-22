@@ -12,6 +12,10 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 - Added `OpenCC::tokenize()` for direct Jieba tokenization with borrowed token text,
   Unicode scalar offsets, and UTF-8 byte offsets in default and search modes.
+  Supports parallel tokenization at independent Jieba run boundaries while
+  preserving exact serial order, offsets, and borrowed token text. Uses a 16 KiB
+  parallel dispatch threshold and 2 KiB chunk target; other segmentation and
+  conversion APIs retain the 5,000-byte threshold.
 - Added `opencc_jieba_convert_utf8()` and `opencc_jieba_utf8_buffer_free()`
   for explicit-length UTF-8 conversion, including embedded NULs, supplementary
   Unicode, and empty input. The Rust-owned result carries a pointer, byte length,

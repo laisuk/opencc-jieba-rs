@@ -195,10 +195,11 @@ fn strip_regex() -> &'static Regex {
 
 // Minimum UTF-8 input size in bytes for parallel dispatch.
 const PARALLEL_THRESHOLD: usize = 5000;
+const TOKENIZE_PARALLEL_THRESHOLD: usize = 16 * 1024;
 
 #[inline]
-fn use_parallel(input_len: usize) -> bool {
-    input_len >= PARALLEL_THRESHOLD && rayon::current_num_threads() > 1
+fn use_parallel(input_len: usize, threshold: usize) -> bool {
+    input_len >= threshold && rayon::current_num_threads() > 1
 }
 
 // Independent tokenizer runs are grouped into tasks separately from dispatch.
@@ -207,8 +208,9 @@ const SEGMENTATION_CHUNK_TARGET: usize = 2048;
 fn parallel_segmentation_chunks(
     input: &str,
     policy: BoundaryPolicy,
+    threshold: usize,
 ) -> Option<Vec<SegmentationChunk>> {
-    if !use_parallel(input.len()) {
+    if !use_parallel(input.len(), threshold) {
         return None;
     }
     let chunks = segmentation_chunks(input, policy, SEGMENTATION_CHUNK_TARGET);
@@ -1432,7 +1434,7 @@ impl OpenCC {
         hmm: bool,
     ) -> Cow<'a, str> {
         let ranges = self.split_string_ranges(input, true);
-        if use_parallel(input.len()) {
+        if use_parallel(input.len(), PARALLEL_THRESHOLD) {
             let chunks: Vec<Cow<'a, str>> = ranges
                 .into_par_iter()
                 .map(|range| {
@@ -1694,6 +1696,8 @@ impl OpenCC {
     }
 
     /// Run a segmentation operation directly or on independent Jieba chunks.
+    // The returned iterator can borrow its input chunk.
+    //noinspection RsNeedlessLifetimes
     fn segment_impl<'a, T, I, F>(
         &self,
         input: &'a str,
@@ -1705,7 +1709,7 @@ impl OpenCC {
         I: IntoIterator<Item = T>,
         F: Fn(&'a str) -> I + Sync + Send,
     {
-        if let Some(chunks) = parallel_segmentation_chunks(input, policy) {
+        if let Some(chunks) = parallel_segmentation_chunks(input, policy, PARALLEL_THRESHOLD) {
             chunks
                 .into_par_iter()
                 .flat_map_iter(|chunk| process(&input[chunk.bytes]))
@@ -1722,8 +1726,11 @@ impl OpenCC {
     /// `byte_start` and `byte_end` are UTF-8 byte offsets for slicing the input.
     /// [`TokenizeMode::Search`] may emit overlapping tokens.
     ///
-    /// Delegates directly to [`Jieba::tokenize`] without OpenCC delimiter splitting,
-    /// Rayon processing, normalization, or additional allocations.
+    /// Matches [`Jieba::tokenize`] exactly, without OpenCC delimiter splitting or
+    /// normalization. Inputs of at least 16,384 UTF-8 bytes may be processed in
+    /// parallel at independent Jieba run boundaries when multiple Rayon workers
+    /// are available. Token order and borrowed text are preserved, and offsets
+    /// refer to the original input.
     ///
     /// # Example
     ///
@@ -1738,7 +1745,41 @@ impl OpenCC {
     /// }
     /// ```
     pub fn tokenize<'a>(&self, input: &'a str, mode: TokenizeMode, hmm: bool) -> Vec<Token<'a>> {
-        self.jieba.tokenize(input, mode, hmm)
+        if let Some(chunks) = parallel_segmentation_chunks(
+            input,
+            BoundaryPolicy::Default,
+            TOKENIZE_PARALLEL_THRESHOLD,
+        ) {
+            self.tokenize_chunks(input, mode, hmm, chunks)
+        } else {
+            self.jieba.tokenize(input, mode, hmm)
+        }
+    }
+
+    fn tokenize_chunks<'a>(
+        &self,
+        input: &'a str,
+        mode: TokenizeMode,
+        hmm: bool,
+        chunks: Vec<SegmentationChunk>,
+    ) -> Vec<Token<'a>> {
+        chunks
+            .into_par_iter()
+            .flat_map_iter(|chunk| {
+                let byte_start = chunk.bytes.start;
+                let scalar_start = chunk.scalar_start;
+                self.jieba
+                    .tokenize(&input[chunk.bytes], mode, hmm)
+                    .into_iter()
+                    .map(move |mut token| {
+                        token.start += scalar_start;
+                        token.end += scalar_start;
+                        token.byte_start += byte_start;
+                        token.byte_end += byte_start;
+                        token
+                    })
+            })
+            .collect()
     }
 
     /// Segments input text using Jieba **accurate mode**.
@@ -1970,7 +2011,9 @@ impl OpenCC {
     pub fn jieba_cut_and_join(&self, input: &str, hmm: bool, delimiter: &str) -> String {
         let mut output = String::new();
         let mut has_tokens = false;
-        if let Some(ranges) = parallel_segmentation_chunks(input, BoundaryPolicy::Default) {
+        if let Some(ranges) =
+            parallel_segmentation_chunks(input, BoundaryPolicy::Default, PARALLEL_THRESHOLD)
+        {
             // Indexed collection preserves chunk order. Track token presence
             // separately: an empty token still needs a boundary separator.
             let chunks: Vec<_> = ranges
@@ -3833,6 +3876,36 @@ fn validate_user_dict_format<R: BufRead>(reader: R) -> Result<String, OpenccErro
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn segmentation_dispatch_uses_separate_byte_thresholds() {
+        let input = "a ".repeat(TOKENIZE_PARALLEL_THRESHOLD / 2 + 1);
+        for workers in [1, 2, 4] {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(|| {
+                    for threshold in [PARALLEL_THRESHOLD, TOKENIZE_PARALLEL_THRESHOLD] {
+                        for size in [threshold - 1, threshold, threshold + 1] {
+                            let chunks = parallel_segmentation_chunks(
+                                &input[..size],
+                                BoundaryPolicy::Default,
+                                threshold,
+                            );
+                            assert_eq!(chunks.is_some(), workers > 1 && size >= threshold);
+                        }
+                    }
+                    let uninterrupted = "a".repeat(TOKENIZE_PARALLEL_THRESHOLD);
+                    assert!(parallel_segmentation_chunks(
+                        &uninterrupted,
+                        BoundaryPolicy::Default,
+                        TOKENIZE_PARALLEL_THRESHOLD,
+                    )
+                    .is_none());
+                });
+        }
+    }
 
     #[test]
     fn lazy_output_handles_identity_deletion_and_utf8_growth() {
