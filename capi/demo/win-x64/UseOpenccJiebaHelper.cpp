@@ -2,6 +2,7 @@
 
 #include <iostream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #ifdef _WIN32
@@ -202,6 +203,79 @@ int main(int argc, char** argv)
         std::cout << "Normalized:  " << pipelineNormalized << "\n";
         std::cout << "Converted:   " << pipelineConverted << "\n";
         std::cout << "Display:     " << pipelineDisplay << "\n";
+
+        // -------------------------------------------------------------
+        // Test 8: Jieba tokenization with scalar and UTF-8 byte offsets
+        // -------------------------------------------------------------
+        std::cout << "\n== Test 8: Jieba tokenization ==\n";
+
+        const std::string tokenSource =
+            u8"南京市長江大橋，使用 C++、foo_bar 和 Rust-1.75.0。𠀀";
+
+        using TokenizeMode = OpenccJiebaHelper::TokenizeMode;
+        std::cout << "Source: " << tokenSource << "\n";
+
+        // Build an independent scalar-to-byte boundary table for valid UTF-8.
+        std::vector<std::size_t> boundaries;
+        for (std::size_t i = 0; i < tokenSource.size(); ++i)
+        {
+            if ((static_cast<unsigned char>(tokenSource[i]) & 0xC0) != 0x80)
+                boundaries.push_back(i);
+        }
+        boundaries.push_back(tokenSource.size());
+
+        bool tokenizePass = true;
+        for (const auto mode : {TokenizeMode::Default, TokenizeMode::Search})
+        {
+            const bool isDefault = mode == TokenizeMode::Default;
+            const auto tokens = helper.tokenize(tokenSource, mode, true);
+            std::string reconstructed;
+            std::size_t nextByte = 0;
+            bool offsetsPass = true;
+
+            std::cout << "\nMode: " << (isDefault ? "Default" : "Search") << "\n";
+            std::cout << "Word\tScalar range\tUTF-8 byte range\n";
+
+            for (const auto& token : tokens)
+            {
+                if (token.start >= token.end || token.end >= boundaries.size() ||
+                    token.byte_start != boundaries[token.start] ||
+                    token.byte_end != boundaries[token.end])
+                {
+                    offsetsPass = false;
+                    break;
+                }
+
+                const auto word = std::string_view(tokenSource).substr(
+                    token.byte_start, token.byte_end - token.byte_start);
+
+                std::cout << word << "\t[" << token.start << ", " << token.end
+                          << ")\t[" << token.byte_start << ", " << token.byte_end
+                          << ")\n";
+
+                if (isDefault)
+                {
+                    offsetsPass = offsetsPass && token.byte_start == nextByte;
+                    reconstructed.append(word.data(), word.size());
+                    nextByte = token.byte_end;
+                }
+            }
+
+            offsetsPass = offsetsPass && !tokens.empty();
+            std::cout << "Offsets: " << (offsetsPass ? "PASS" : "FAIL") << "\n";
+            tokenizePass = tokenizePass && offsetsPass;
+
+            if (isDefault)
+            {
+                const bool roundtripPass = reconstructed == tokenSource;
+                std::cout << "Roundtrip: " << (roundtripPass ? "PASS" : "FAIL") << "\n";
+                tokenizePass = tokenizePass && roundtripPass;
+            }
+        }
+
+        std::cout << "Tokenization: " << (tokenizePass ? "PASS" : "FAIL") << "\n";
+        if (!tokenizePass)
+            return 1;
 
         std::cout << "\nAll tests completed.\n";
     }
