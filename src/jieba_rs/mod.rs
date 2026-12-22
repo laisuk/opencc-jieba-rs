@@ -232,6 +232,84 @@ impl<'t, F: Fn(char) -> bool> Iterator for SplitByCharacterClass<'t, F> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum BoundaryPolicy {
+    Default,
+    Full,
+}
+
+pub(crate) struct SegmentationChunk {
+    pub(crate) bytes: std::ops::Range<usize>,
+    // Retained for offset-bearing tokenization; owned segmentation only needs bytes.
+    #[allow(dead_code)]
+    pub(crate) scalar_start: usize,
+}
+
+/// Group complete tokenizer runs into chunks without changing segmentation.
+pub(crate) fn segmentation_chunks(
+    input: &str,
+    policy: BoundaryPolicy,
+    target_bytes: usize,
+) -> Vec<SegmentationChunk> {
+    let classify: fn(char) -> bool = match policy {
+        BoundaryPolicy::Default => is_han_default,
+        BoundaryPolicy::Full => is_han_cut_all,
+    };
+    let mut splitter = SplitByCharacterClass::new(input, classify);
+    let mut chunks = Vec::new();
+    let mut byte_start = 0;
+    let mut scalar_start = 0;
+    let mut scalar_end = 0;
+
+    while splitter.advance(|_, _| scalar_end += 1).is_some() {
+        let byte_end = splitter.pos;
+        if byte_end - byte_start >= target_bytes || byte_end == input.len() {
+            chunks.push(SegmentationChunk {
+                bytes: byte_start..byte_end,
+                scalar_start,
+            });
+            byte_start = byte_end;
+            scalar_start = scalar_end;
+        }
+    }
+    chunks
+}
+
+#[cfg(test)]
+#[test]
+fn segmentation_chunks_keep_complete_runs_and_scalar_bases() {
+    let input = "甲-乙\r\n𠀀🙂C++\nabc";
+    for (policy, expected) in [
+        (
+            BoundaryPolicy::Default,
+            vec!["甲-乙", "\r\n", "𠀀", "🙂", "C++", "\n", "abc"],
+        ),
+        (
+            BoundaryPolicy::Full,
+            vec!["甲", "-", "乙", "\r\n", "𠀀", "🙂C++\nabc"],
+        ),
+    ] {
+        let chunks = segmentation_chunks(input, policy, 1);
+        let mut byte_start = 0;
+        let mut scalar_start = 0;
+        for (chunk, word) in chunks.iter().zip(&expected) {
+            assert_eq!(chunk.bytes.start, byte_start);
+            assert_eq!(chunk.scalar_start, scalar_start);
+            assert_eq!(&input[chunk.bytes.clone()], *word);
+            byte_start += word.len();
+            scalar_start += word.chars().count();
+        }
+        assert_eq!(chunks.len(), expected.len());
+        assert_eq!(byte_start, input.len());
+
+        let coalesced = segmentation_chunks(input, policy, 8);
+        assert!(coalesced.len() < chunks.len());
+        assert_eq!(coalesced.last().unwrap().bytes.end, input.len());
+        assert!(segmentation_chunks("", policy, 8).is_empty());
+        assert_eq!(segmentation_chunks("甲乙丙丁", policy, 1).len(), 1);
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum SplitState<'t> {
     Unmatched(&'t str),
@@ -861,7 +939,7 @@ impl Jieba {
 
     /// Segment `sentence` and hand each token to `emit` in order, along with
     /// its dictionary id when the segmentation looked the word up
-    /// (`NO_MATCH` otherwise, which does not mean the word is unknown) and,
+    /// (`NO_MATCH` otherwise, which does not mean the word is unknown); and
     /// for a token cut from a dictionary block, where it sits in that block.
     fn cut_each<'a>(
         &self,

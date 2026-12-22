@@ -21,6 +21,11 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Segmentation and POS wrappers now follow native Jieba boundaries in both serial
+  and parallel execution. This intentionally changes segmentation at `OpenCC`
+  delimiters, preserving connector compounds, CRLF pairs in Default/Search/POS
+  modes, and Full-mode ASCII grouping. Consumers may observe changed token counts,
+  joined output, or tags. Conversion delimiter splitting and C ABI are unchanged.
 - Routed `OpenccJiebaHelper::convert(std::string_view)` through the new C API.
   It reports conversion failures through the thread-local diagnostic, including
   invalid configuration names on empty input. Rebuilt callers need a library

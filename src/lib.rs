@@ -223,6 +223,13 @@
 //! [`TokenizeMode`], [`HmmModel`], and [`JiebaError`] are available at the crate root.
 //! The tokenizer implementation module itself remains private.
 //!
+//! Segmentation wrappers ([`OpenCC::jieba_cut`], [`OpenCC::jieba_cut_for_search`],
+//! [`OpenCC::jieba_cut_all`], [`OpenCC::jieba_cut_and_join`], and [`OpenCC::jieba_tag`])
+//! preserve the corresponding low-level Jieba boundaries in serial and parallel
+//! execution. Earlier releases split at OpenCC delimiters, so connector compounds,
+//! CRLF pairs, Full-mode ASCII groups, joined output, and POS tags may differ.
+//! Conversion retains its existing delimiter splitting.
+//!
 //! Use [`OpenCC::tokenize`] for borrowed tokens from the active Jieba dictionary.
 //! It delegates directly to Jieba on the original input.
 //!

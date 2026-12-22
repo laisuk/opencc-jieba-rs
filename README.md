@@ -108,6 +108,15 @@ For joined segmentation, `cc.jieba_cut_and_join(text, hmm, delimiter)` produces 
 text as `cc.jieba_cut(text, hmm).join(delimiter)` while avoiding an owned string per token.
 Punctuation and whitespace tokens are preserved, including their separators.
 
+**Segmentation boundary change:** `jieba_cut()`, `jieba_cut_for_search()`,
+`jieba_cut_all()`, `jieba_cut_and_join()`, and `jieba_tag()` now match the
+corresponding low-level Jieba operations in serial and parallel execution.
+Earlier releases split at `OpenCC delimiters`, which could break connector
+compounds, split CRLF pairs, or change Full-mode ASCII groups. Existing consumers
+may see different token counts, joined text, or POS tags. Conversion retains
+its existing delimiter splitting. Parallel segmentation uses independent Jieba
+runs for inputs of at least 5,000 UTF-8 bytes when multiple workers are available.
+
 Run the repository's broader API example with `cargo run --example use_opencc_jieba_tests`.
 
 > 📦 Crate: [opencc-jieba-rs on crates.io](https://crates.io/crates/opencc-jieba-rs)  
@@ -163,8 +172,8 @@ let cc = OpenCC::new();
 let input = "自然語言處理";
 
 for token in cc.tokenize(input, TokenizeMode::Default, true) {
-    assert_eq!(token.word, &input[token.byte_start..token.byte_end]);
-    assert_eq!(token.end - token.start, token.word.chars().count());
+assert_eq ! (token.word, & input[token.byte_start..token.byte_end]);
+assert_eq ! (token.end - token.start, token.word.chars().count());
 }
 ```
 

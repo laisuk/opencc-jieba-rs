@@ -3,7 +3,9 @@ use crate::dictionary_lib::{
 };
 #[cfg(feature = "keywords")]
 use crate::jieba_rs::Keyword;
-use crate::jieba_rs::{Jieba, Token, TokenizeMode};
+use crate::jieba_rs::{
+    segmentation_chunks, BoundaryPolicy, Jieba, SegmentationChunk, Token, TokenizeMode,
+};
 #[cfg(feature = "keywords")]
 use crate::keyword::{self, keyword_extract_internal, KeywordMethod};
 use crate::opencc_config::OpenccConfig;
@@ -197,6 +199,20 @@ const PARALLEL_THRESHOLD: usize = 5000;
 #[inline]
 fn use_parallel(input_len: usize) -> bool {
     input_len >= PARALLEL_THRESHOLD && rayon::current_num_threads() > 1
+}
+
+// Independent tokenizer runs are grouped into tasks separately from dispatch.
+const SEGMENTATION_CHUNK_TARGET: usize = 2048;
+
+fn parallel_segmentation_chunks(
+    input: &str,
+    policy: BoundaryPolicy,
+) -> Option<Vec<SegmentationChunk>> {
+    if !use_parallel(input.len()) {
+        return None;
+    }
+    let chunks = segmentation_chunks(input, policy, SEGMENTATION_CHUNK_TARGET);
+    (chunks.len() > 1).then_some(chunks)
 }
 
 /// A slice of dictionary references used in a single conversion round.
@@ -1677,59 +1693,25 @@ impl OpenCC {
         ranges
     }
 
-    /// Performs Jieba-based phrase segmentation over each non-delimiter chunk.
-    ///
-    /// This is the shared internal implementation behind the public Jieba
-    /// segmentation APIs, such as [`jieba_cut()`], [`jieba_cut_for_search()`],
-    /// and [`jieba_cut_all()`].
-    ///
-    /// The function first splits the input into non-delimiter ranges using
-    /// `split_string_ranges()`, so punctuation, whitespace, and other delimiters
-    /// are handled separately from lexical segmentation. Each non-delimiter chunk
-    /// is then passed to the provided `cutter` function, which determines the
-    /// segmentation mode.
-    ///
-    /// When `use_parallel` is enabled, chunk processing is parallelized with Rayon.
-    /// Because the outer range iterator is indexed, the final collected output
-    /// preserves the original global token order.
-    ///
-    /// # Type Parameters
-    /// - `F` — A Jieba segmentation function that maps an input chunk to a vector
-    ///   of borrowed token slices.
-    ///
-    /// # Arguments
-    /// - `input` — The input text to segment.
-    /// - `use_parallel` — Whether to process chunks in parallel using Rayon.
-    /// - `cutter` — The Jieba segmentation function to apply to each chunk.
-    ///
-    /// # Returns
-    /// A `Vec<String>` containing segmented tokens in input order.
-    ///
-    /// # Notes
-    /// - Returned token order is deterministic, including in parallel mode.
-    /// - Token slices produced by `cutter` are converted into owned [`String`] values.
-    /// - Delimiters are not segmented by Jieba; they are handled by
-    ///   `split_string_ranges()`.
-    fn phrases_cut_impl<F>(&self, input: &str, use_parallel: bool, cutter: F) -> Vec<String>
+    /// Run a segmentation operation directly or on independent Jieba chunks.
+    fn segment_impl<'a, T, I, F>(
+        &self,
+        input: &'a str,
+        policy: BoundaryPolicy,
+        process: F,
+    ) -> Vec<T>
     where
-        F: for<'a> Fn(&Jieba, &'a str) -> Vec<Token<'a>> + Sync + Send,
+        T: Send,
+        I: IntoIterator<Item = T>,
+        F: Fn(&'a str) -> I + Sync + Send,
     {
-        let ranges = self.split_string_ranges(input, true);
-
-        let process_range = |range: Range<usize>| {
-            let chunk = &input[range];
-            cutter(&self.jieba, chunk)
-                .into_iter()
-                .map(|token| token.word.to_owned())
-        };
-
-        if use_parallel {
-            ranges
+        if let Some(chunks) = parallel_segmentation_chunks(input, policy) {
+            chunks
                 .into_par_iter()
-                .flat_map_iter(process_range)
+                .flat_map_iter(|chunk| process(&input[chunk.bytes]))
                 .collect()
         } else {
-            ranges.into_iter().flat_map(process_range).collect()
+            process(input).into_iter().collect()
         }
     }
 
@@ -1765,14 +1747,13 @@ impl OpenCC {
     /// natural-language processing tasks. It attempts to produce the most
     /// reasonable tokenization for general text processing.
     ///
-    /// The input text is first divided into non-delimiter ranges using
-    /// `split_string_ranges()`. Each range is then processed by Jieba’s
-    /// `cut()` function. Inclusive ranges retain punctuation and whitespace,
-    /// which are preserved in the token output.
+    /// Uses Jieba's own `cut()` boundaries, preserving its punctuation,
+    /// whitespace, connector compounds, and dictionary matches. Previous
+    /// releases split at OpenCC delimiters, which could change these tokens.
     ///
     /// For large inputs, segmentation may be automatically parallelized
-    /// using Rayon. The final output order always matches the original
-    /// input order.
+    /// using Rayon at independent Jieba run boundaries. Results match the
+    /// corresponding serial Jieba operation in order and content.
     ///
     /// # Arguments
     ///
@@ -1787,7 +1768,7 @@ impl OpenCC {
     ///
     /// - This is the **default Jieba segmentation mode**.
     /// - It balances segmentation accuracy and token count.
-    /// - Parallel execution is automatically enabled for sufficiently large inputs.
+    /// - Parallel execution is used for sufficiently large inputs with multiple independent chunks.
     ///
     /// # Example
     ///
@@ -1799,8 +1780,12 @@ impl OpenCC {
     /// assert!(tokens.contains(&"南京市".to_string()));
     /// ```
     pub fn jieba_cut(&self, input: &str, hmm: bool) -> Vec<String> {
-        let use_parallel = use_parallel(input.len());
-        self.phrases_cut_impl(input, use_parallel, |jieba, chunk| jieba.cut(chunk, hmm))
+        self.segment_impl(input, BoundaryPolicy::Default, |chunk| {
+            self.jieba
+                .cut(chunk, hmm)
+                .into_iter()
+                .map(|token| token.word.to_owned())
+        })
     }
 
     /// Segments input text using Jieba **search mode**.
@@ -1810,14 +1795,13 @@ impl OpenCC {
     /// further decomposed into smaller substrings so that partial matches
     /// can be discovered during search queries.
     ///
-    /// The input text is first divided into non-delimiter ranges using
-    /// `split_string_ranges()`. Each range is then processed by Jieba’s
-    /// `cut_for_search()` function. Inclusive ranges retain punctuation and
-    /// whitespace, which are preserved in the token output.
+    /// Uses the same boundaries and emission order as Jieba's
+    /// `cut_for_search()`, including overlapping tokens. Previous releases
+    /// split at OpenCC delimiters, which could change these tokens.
     ///
     /// For large inputs, segmentation may be automatically parallelized
-    /// using Rayon. The final output order always matches the original
-    /// input order.
+    /// using Rayon at independent Jieba run boundaries. Results match the
+    /// corresponding serial Jieba operation in order and content.
     ///
     /// # Arguments
     ///
@@ -1832,7 +1816,7 @@ impl OpenCC {
     ///
     /// - Search mode produces **more tokens** than [`OpenCC::jieba_cut`].
     /// - Tokens may overlap due to substring generation.
-    /// - Parallel execution is automatically enabled for sufficiently large inputs.
+    /// - Parallel execution is used for sufficiently large inputs with multiple independent chunks.
     ///
     /// # Example
     ///
@@ -1848,9 +1832,11 @@ impl OpenCC {
     /// # Since
     /// v0.7.3
     pub fn jieba_cut_for_search(&self, input: &str, hmm: bool) -> Vec<String> {
-        let use_parallel = use_parallel(input.len());
-        self.phrases_cut_impl(input, use_parallel, |jieba, chunk| {
-            jieba.cut_for_search(chunk, hmm)
+        self.segment_impl(input, BoundaryPolicy::Default, |chunk| {
+            self.jieba
+                .cut_for_search(chunk, hmm)
+                .into_iter()
+                .map(|token| token.word.to_owned())
         })
     }
 
@@ -1860,14 +1846,13 @@ impl OpenCC {
     /// dictionary. This produces the largest number of tokens and is mainly
     /// useful for exhaustive text analysis.
     ///
-    /// The input text is first divided into non-delimiter ranges using
-    /// `split_string_ranges()`. Each range is then processed by Jieba’s
-    /// `cut_all()` function. Inclusive ranges retain punctuation and whitespace
-    /// in the input passed to the tokenizer.
+    /// Uses Jieba's own `cut_all()` boundaries, including its grouping of
+    /// ASCII alphanumerics, `+`, `#`, and newlines. Previous releases split at
+    /// OpenCC delimiters, which could change these groups.
     ///
     /// For large inputs, segmentation may be automatically parallelized
-    /// using Rayon. The final output order always matches the original
-    /// input order.
+    /// using Rayon at independent Jieba run boundaries. Results match the
+    /// corresponding serial Jieba operation in order and content.
     ///
     /// # Arguments
     ///
@@ -1881,7 +1866,7 @@ impl OpenCC {
     ///
     /// - Full mode produces **significantly more tokens** than [`OpenCC::jieba_cut`].
     /// - Hidden Markov Model (HMM) is **not used** in this mode.
-    /// - Parallel execution is automatically enabled for sufficiently large inputs.
+    /// - Parallel execution is used for sufficiently large inputs with multiple independent chunks.
     ///
     /// # Example
     ///
@@ -1897,64 +1882,12 @@ impl OpenCC {
     /// # Since
     /// v0.7.3
     pub fn jieba_cut_all(&self, input: &str) -> Vec<String> {
-        let use_parallel = use_parallel(input.len());
-        self.phrases_cut_impl(input, use_parallel, |jieba, chunk| jieba.cut_all(chunk))
-    }
-
-    /// Performs Jieba-based part-of-speech (POS) tagging over each non-delimiter chunk.
-    ///
-    /// This is the shared internal implementation behind the public POS tagging API
-    /// [`jieba_tag()`].
-    ///
-    /// The function first splits the input into non-delimiter ranges using
-    /// `split_string_ranges()`, so punctuation, whitespace, and other delimiters
-    /// are handled separately from lexical analysis. Each non-delimiter chunk is
-    /// then passed to the provided `tagger` function, which performs segmentation
-    /// together with part-of-speech annotation.
-    ///
-    /// When `use_parallel` is enabled, chunk processing is parallelized with Rayon.
-    /// Because the outer range iterator is indexed, the final collected output
-    /// preserves the original global token order.
-    ///
-    /// # Type Parameters
-    /// - `F` — A Jieba POS-tagging function that maps an input chunk to owned
-    ///   `(word, tag)` pairs.
-    ///
-    /// # Arguments
-    /// - `input` — The input text to tag.
-    /// - `use_parallel` — Whether to process chunks in parallel using Rayon.
-    /// - `tagger` — The Jieba POS-tagging function to apply to each chunk.
-    ///
-    /// # Returns
-    /// A `Vec<(String, String)>` containing `(token, tag)` pairs in input order.
-    ///
-    /// # Notes
-    /// - Returned token order is deterministic, including in parallel mode.
-    /// - Inclusive ranges retain delimiters for the tokenizer to tag.
-    fn phrases_tag_impl<F>(
-        &self,
-        input: &str,
-        use_parallel: bool,
-        tagger: F,
-    ) -> Vec<(String, String)>
-    where
-        F: Fn(&Jieba, &str) -> Vec<(String, String)> + Sync + Send,
-    {
-        let ranges = self.split_string_ranges(input, true);
-
-        let process_range = |range: Range<usize>| {
-            let chunk = &input[range];
-            tagger(&self.jieba, chunk).into_iter()
-        };
-
-        if use_parallel {
-            ranges
-                .into_par_iter()
-                .flat_map_iter(process_range)
-                .collect()
-        } else {
-            ranges.into_iter().flat_map(process_range).collect()
-        }
+        self.segment_impl(input, BoundaryPolicy::Full, |chunk| {
+            self.jieba
+                .cut_all(chunk)
+                .into_iter()
+                .map(|token| token.word.to_owned())
+        })
     }
 
     /// Tags input text using Jieba **part-of-speech (POS) tagging**.
@@ -1964,14 +1897,13 @@ impl OpenCC {
     /// This is useful for downstream natural-language processing tasks such as
     /// keyword filtering, grammar analysis, readability checks, and text mining.
     ///
-    /// The input text is first divided into non-delimiter ranges using
-    /// `split_string_ranges()`. Each range is then processed by Jieba’s
-    /// `tag()` function. Inclusive ranges retain punctuation and whitespace;
-    /// those tokens also appear in the output with the tokenizer's tags.
+    /// Uses the same boundaries and tags as Jieba's `tag()`, including
+    /// punctuation and whitespace. Previous releases split at OpenCC
+    /// delimiters, which could change token boundaries and tags.
     ///
     /// For large inputs, tagging may be automatically parallelized
-    /// using Rayon. The final output order always matches the original
-    /// input order.
+    /// using Rayon at independent Jieba run boundaries. Results match the
+    /// corresponding serial Jieba operation in order and content.
     ///
     /// # Arguments
     ///
@@ -1987,7 +1919,7 @@ impl OpenCC {
     /// - This API performs both segmentation and POS annotation.
     /// - Common tags include `n` (noun), `v` (verb), `a` (adjective),
     ///   `r` (pronoun), `ns` (place name), and `eng` (English word).
-    /// - Parallel execution is automatically enabled for sufficiently large inputs.
+    /// - Parallel execution is used for sufficiently large inputs with multiple independent chunks.
     ///
     /// # Example
     ///
@@ -2002,20 +1934,19 @@ impl OpenCC {
     /// # Since
     /// v0.7.3
     pub fn jieba_tag(&self, input: &str, hmm: bool) -> Vec<(String, String)> {
-        let use_parallel = use_parallel(input.len());
-        self.phrases_tag_impl(input, use_parallel, |jieba, chunk| {
-            jieba
+        self.segment_impl(input, BoundaryPolicy::Default, |chunk| {
+            self.jieba
                 .tag(chunk, hmm)
                 .into_iter()
                 .map(|tag| (tag.word.to_owned(), tag.tag.to_owned()))
-                .collect()
         })
     }
 
     /// Segments input text using Jieba and joins the result into a single string.
     ///
     /// Equivalent to `jieba_cut(input, hmm).join(delimiter)`, without collecting
-    /// owned strings for every token.
+    /// owned strings for every token. It shares Jieba's token boundaries,
+    /// which may differ from previous releases that split at OpenCC delimiters.
     ///
     /// # Arguments
     ///
@@ -2037,16 +1968,15 @@ impl OpenCC {
     /// assert_eq!(joined, opencc.jieba_cut(input, true).join(" "));
     /// ```
     pub fn jieba_cut_and_join(&self, input: &str, hmm: bool, delimiter: &str) -> String {
-        let ranges = self.split_string_ranges(input, true);
         let mut output = String::new();
         let mut has_tokens = false;
-        if use_parallel(input.len()) {
+        if let Some(ranges) = parallel_segmentation_chunks(input, BoundaryPolicy::Default) {
             // Indexed collection preserves chunk order. Track token presence
             // separately: an empty token still needs a boundary separator.
             let chunks: Vec<_> = ranges
                 .into_par_iter()
                 .map(|range| {
-                    let chunk = &input[range];
+                    let chunk = &input[range.bytes];
                     let mut joined = String::with_capacity(chunk.len());
                     let mut has_tokens = false;
                     for token in self.jieba.cut(chunk, hmm) {
@@ -2070,10 +2000,8 @@ impl OpenCC {
             }
         } else {
             output.reserve(input.len());
-            for range in ranges {
-                for token in self.jieba.cut(&input[range], hmm) {
-                    Self::append_joined(&mut output, &mut has_tokens, token.word, delimiter);
-                }
+            for token in self.jieba.cut(input, hmm) {
+                Self::append_joined(&mut output, &mut has_tokens, token.word, delimiter);
             }
         }
         output

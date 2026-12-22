@@ -2,6 +2,97 @@
 use opencc_jieba_rs::{DetofuMap, OpenCC, OpenccConfig};
 
 #[test]
+fn segmentation_uses_jieba_boundaries_instead_of_opencc_delimiters() {
+    let mut cc = OpenCC::new();
+    cc.add_word("甲-乙", Some(100_000), Some("nz")).unwrap();
+
+    let input = "甲-乙\r\n";
+    let old: Vec<_> = cc
+        .split_string_ranges(input, true)
+        .into_iter()
+        .flat_map(|range| cc.jieba.cut(&input[range], false))
+        .map(|token| token.word)
+        .collect();
+    assert_eq!(old, ["甲", "-", "乙", "\r", "\n"]);
+    assert_eq!(cc.jieba_cut(input, false), ["甲-乙", "\r\n"]);
+    assert_eq!(cc.jieba_cut_and_join(input, false, "|"), "甲-乙|\r\n");
+    assert_eq!(cc.jieba_tag(input, false)[0], ("甲-乙".into(), "nz".into()));
+
+    let input = "C++，abc\ndef";
+    let old: Vec<_> = cc
+        .split_string_ranges(input, true)
+        .into_iter()
+        .flat_map(|range| cc.jieba.cut_all(&input[range]))
+        .map(|token| token.word)
+        .collect();
+    assert_eq!(old, ["C+", "+", "，", "abc\n", "def"]);
+    assert_eq!(cc.jieba_cut_all(input), ["C++", "，", "abc\ndef"]);
+}
+
+#[test]
+fn segmentation_matches_serial_jieba_across_threshold_and_threads() {
+    let mut cc = OpenCC::new();
+    cc.add_word("甲-乙", Some(100_000), Some("nz")).unwrap();
+    cc.add_word("Alpha-beta_42", Some(100_000), Some("eng"))
+        .unwrap();
+    let sample = "南京市长江大桥與軟體，甲-乙 Alpha-beta_42 C++ abc\ndef\r\n𠀀🙂\t!";
+    let mut inputs = vec![String::new(), sample.to_owned(), "甲".repeat(1800)];
+    for size in [4999, 5000, 5001, 16384] {
+        let mut input = sample.repeat(size / sample.len());
+        input.push_str(&"x".repeat(size - input.len()));
+        assert_eq!(input.len(), size);
+        inputs.push(input);
+    }
+
+    for threads in [1, 2, 4] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            for input in &inputs {
+                let full: Vec<_> = cc
+                    .jieba
+                    .cut_all(input)
+                    .into_iter()
+                    .map(|t| t.word)
+                    .collect();
+                assert_eq!(cc.jieba_cut_all(input), full);
+                for hmm in [false, true] {
+                    let cut: Vec<_> = cc
+                        .jieba
+                        .cut(input, hmm)
+                        .into_iter()
+                        .map(|t| t.word)
+                        .collect();
+                    let search: Vec<_> = cc
+                        .jieba
+                        .cut_for_search(input, hmm)
+                        .into_iter()
+                        .map(|t| t.word)
+                        .collect();
+                    let tags: Vec<_> = cc
+                        .jieba
+                        .tag(input, hmm)
+                        .into_iter()
+                        .map(|t| (t.word.to_owned(), t.tag.to_owned()))
+                        .collect();
+                    assert_eq!(cc.jieba_cut(input, hmm), cut);
+                    assert_eq!(cc.jieba_cut_for_search(input, hmm), search);
+                    assert_eq!(cc.jieba_tag(input, hmm), tags);
+                    for delimiter in ["", "|", "🙂"] {
+                        assert_eq!(
+                            cc.jieba_cut_and_join(input, hmm, delimiter),
+                            cut.join(delimiter)
+                        );
+                    }
+                }
+            }
+        });
+    }
+}
+
+#[test]
 fn tokenize_preserves_jieba_tokens_and_offsets() {
     use opencc_jieba_rs::TokenizeMode;
 
