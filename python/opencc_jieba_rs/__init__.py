@@ -8,21 +8,19 @@ from .opencc_jieba_rs import OpenCC as _LegacyOpenCC
 
 from typing import Any, Dict, List, Literal, NamedTuple, NoReturn, Optional, Tuple, TypeVar, TypedDict, Union, overload
 import sys
+from typing import TYPE_CHECKING, TypeVar
 
-if sys.version_info >= (3, 15):
+if sys.version_info >= (3, 12):
     from typing import override
+elif TYPE_CHECKING:
+    from typing_extensions import override
 else:
-    # Runtime identity decorator for older Python; no extra dependency needed.
-    from typing import TYPE_CHECKING
+    # Runtime identity decorator for Python < 3.12.
+    # No additional runtime dependency required.
+    _T = TypeVar("_T")
 
-    if TYPE_CHECKING:
-        from typing_extensions import override
-    else:
-        _T = TypeVar("_T")
-
-
-        def override(method: _T) -> _T:
-            return method
+    def override(method: _T) -> _T:
+        return method
 
 _CustomDictPair = Tuple[str, str]
 _PreparedSpec = Tuple[int, int, List[_CustomDictPair]]
