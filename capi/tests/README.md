@@ -33,6 +33,10 @@ LD_LIBRARY_PATH=target/debug target/debug/normalize_unicode_compat_cpp
 Use the same commands with `utf8_buffer` in place of `add_word` to check
 length-aware conversion from C11 and C++17.
 
+Use `tokenize` in place of `add_word` to check the offset-only token buffer and
+C++ helper. Run both executables with `RAYON_NUM_THREADS=1` and `RAYON_NUM_THREADS=4`
+to exercise serial and parallel tokenization around the 16 KiB dispatch threshold.
+
 To compare legacy and length-aware calls against the Release library on Linux:
 
 ```sh

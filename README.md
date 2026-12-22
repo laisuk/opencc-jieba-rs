@@ -410,6 +410,90 @@ Pair the updated C++ helper with a library build that exports
 number remains `1`, so it does not distinguish older builds that lack these symbols.
 See the [canonical C header](./capi/include/opencc_jieba_capi.h).
 
+### Length-aware tokenization with offsets
+
+`opencc_jieba_tokenize()` accepts an explicit UTF-8 byte range, including embedded
+NULs, and returns an `OpenccJiebaTokenBuffer` containing offset-only records.
+Choose `OPENCC_JIEBA_TOKENIZE_DEFAULT` (0) or `OPENCC_JIEBA_TOKENIZE_SEARCH` (1).
+Both modes preserve the Rust tokenizer's emission order, including overlapping
+Search tokens. The existing 16 KiB tokenization dispatch threshold applies.
+
+```c
+/* Uses stdio.h and opencc_jieba_capi.h. */
+const char input[] = u8"自然語言處理";
+OpenccJiebaTokenBuffer tokens = {0};
+if (opencc_jieba_tokenize(opencc, input, sizeof(input) - 1,
+                         OPENCC_JIEBA_TOKENIZE_DEFAULT, true, &tokens)) {
+    for (size_t i = 0; i < tokens.len; ++i) {
+        const OpenccJiebaToken token = tokens.data[i];
+        fwrite(input + token.byte_start, 1, token.byte_end - token.byte_start, stdout);
+    }
+}
+opencc_jieba_token_buffer_free(&tokens);
+```
+
+The result owns a contiguous read-only array of `len` records, independent of
+the input and instance. Keep its pointer, length, and capacity intact; release
+the original descriptor with `opencc_jieba_token_buffer_free()`, which resets it
+to `{NULL, 0, 0}` and preserves the thread-local error. Check the boolean result
+to distinguish successful empty output from failure. Success clears the last
+error, and failure sets a diagnostic available through `opencc_jieba_last_error()`.
+
+In C++17, the helper returns an owning `std::vector<OpenccJiebaHelper::Token>` and
+throws `std::runtime_error` with the native diagnostic on failure. Native buffer
+cleanup is automatic.
+
+```cpp
+OpenccJiebaHelper helper;
+const std::string_view input = u8"自然語言處理";
+for (const auto &token : helper.tokenize(input, OpenccJiebaHelper::TokenizeMode::Default)) {
+    const auto word = input.substr(token.byte_start, token.byte_end - token.byte_start);
+}
+```
+
+All offsets are zero-based and end-exclusive. `start` and `end` count Unicode
+scalar values (as opposed to UTF-16 code units), and `byte_start` and `byte_end`
+index UTF-8 bytes. The original UTF-8 input must remain valid and unchanged when
+retrieving token text. The new exports are additive; link against an updated
+C API library. The ABI number remains `1`.
+
+---
+
+## Python tokenization with offsets
+
+The Python ctypes facade exposes `OpenCC.tokenize(text, mode="default", hmm=True)`.
+It returns a list of immutable `Token` named tuples with the four offset fields,
+using the native tokenizer and preserving emission order.
+
+```python
+from opencc_jieba_rs import OpenCC
+
+cc = OpenCC()
+text = "自然語言處理\0𠀀"
+encoded = text.encode("utf-8")
+
+for token in cc.tokenize(text, mode="search", hmm=True):
+    word = text[token.start:token.end]
+    assert word == encoded[token.byte_start:token.byte_end].decode("utf-8")
+```
+
+Both modes support embedded NULs. Unicode scalar offsets (`start`, `end`) are
+Python string indices; byte offsets (`byte_start`, `byte_end`) index UTF-8 bytes.
+All offsets are zero-based and end-exclusive. Search mode may emit overlapping
+tokens. The wrapper copies only the four offsets and always frees the native
+buffer, so returned records remain valid independently of the converter.
+
+Tokenization requires a native library exporting `opencc_jieba_tokenize()` and
+`opencc_jieba_token_buffer_free()`. Build the C API with
+`cargo build -p opencc_jieba_capi --locked` and use the resulting platform library in
+`python/opencc_jieba_rs/`. Older bundled libraries still support their existing
+operations; calling `tokenize()` with one raises `RuntimeError` with an update
+diagnostic. Invalid modes and native failures raise `ValueError`.
+
+For repository testing with the newly built library without replacing a bundled
+binary, set `OPENCC_JIEBA_TEST_LIBRARY` to its path and run
+`python -m unittest discover -s python -p test_python_api.py -v`.
+
 ---
 
 ## Project Structure

@@ -9,7 +9,7 @@
 
 use opencc_jieba_rs::{
     CustomDictMode, CustomDictSpec, DetofuLevel, DictSlot, KeywordMethod, OpenCC, OpenccConfig,
-    OpenccError, UserDictEntry,
+    OpenccError, TokenizeMode, UserDictEntry,
 };
 use std::cell::RefCell;
 use std::ffi::{c_char, CStr, CString};
@@ -661,6 +661,160 @@ pub unsafe extern "C" fn opencc_jieba_detofu(
 }
 
 // === Public FFI: segmentation and tagging ===
+
+const OPENCC_JIEBA_TOKENIZE_DEFAULT: u32 = 0;
+const OPENCC_JIEBA_TOKENIZE_SEARCH: u32 = 1;
+
+/// Zero-based, end-exclusive Unicode scalar and UTF-8 byte offsets.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenccJiebaToken {
+    pub start: usize,
+    pub end: usize,
+    pub byte_start: usize,
+    pub byte_end: usize,
+}
+
+/// Rust-owned, read-only contiguous array of offset records. Length and capacity
+/// are measured in records. Keep all fields intact until freed.
+#[repr(C)]
+pub struct OpenccJiebaTokenBuffer {
+    pub data: *const OpenccJiebaToken,
+    pub len: usize,
+    pub capacity: usize,
+}
+
+impl OpenccJiebaTokenBuffer {
+    const EMPTY: Self = Self {
+        data: ptr::null(),
+        len: 0,
+        capacity: 0,
+    };
+}
+
+/// Tokenizes a borrowed UTF-8 byte range, including embedded NULs, and transfers
+/// an independent array of offset records in Jieba's emission order. Search
+/// mode can emit overlapping tokens. Unicode positions count scalar values.
+///
+/// Success clears the calling thread's error. Failure sets a diagnostic for
+/// [`opencc_jieba_last_error`]. Empty results and failures with valid output
+/// storage write an empty descriptor. No token text or input pointer is retained.
+/// Release each result with [`opencc_jieba_token_buffer_free`].
+///
+/// # Safety
+/// Non-null, aligned instance must point to a live OpenCC kept valid and
+/// unmodified throughout the call. For nonzero input_len up to `isize::MAX`,
+/// non-null input must reference that many readable, initialized, unchanged
+/// bytes within one allocation. NULL input is allowed only for zero length.
+/// Non-null, aligned output must point to exclusively writable storage with no
+/// live result and must not overlap the instance or input. It may be uninitialized.
+/// NULL or misaligned instance/output pointers are rejected without dereferencing them.
+/// Synchronize concurrent access to the instance and all caller-owned storage.
+#[no_mangle]
+pub unsafe extern "C" fn opencc_jieba_tokenize(
+    instance: *const OpenCC,
+    input: *const c_char,
+    input_len: usize,
+    mode: u32,
+    hmm: bool,
+    output: *mut OpenccJiebaTokenBuffer,
+) -> bool {
+    if output.is_null()
+        || output
+            .cast::<u8>()
+            .align_offset(std::mem::align_of::<OpenccJiebaTokenBuffer>())
+            != 0
+    {
+        set_c_api_last_error("Invalid output buffer");
+        return false;
+    }
+    unsafe { output.write(OpenccJiebaTokenBuffer::EMPTY) };
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if instance.is_null() || (input.is_null() && input_len != 0) {
+            return Err("Invalid argument: instance/input is NULL".to_owned());
+        }
+        if instance
+            .cast::<u8>()
+            .align_offset(std::mem::align_of::<OpenCC>())
+            != 0
+        {
+            return Err("Invalid argument: instance is misaligned".to_owned());
+        }
+        if input_len > isize::MAX as usize {
+            return Err("Invalid argument: input length exceeds isize::MAX".to_owned());
+        }
+        let mode = match mode {
+            OPENCC_JIEBA_TOKENIZE_DEFAULT => TokenizeMode::Default,
+            OPENCC_JIEBA_TOKENIZE_SEARCH => TokenizeMode::Search,
+            _ => return Err(format!("Invalid tokenize mode: {mode}")),
+        };
+        let bytes = if input_len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(input.cast::<u8>(), input_len) }
+        };
+        let input = std::str::from_utf8(bytes).map_err(|_| "Invalid UTF-8 input".to_owned())?;
+        let tokens: Vec<_> = unsafe { &*instance }
+            .tokenize(input, mode, hmm)
+            .into_iter()
+            .map(|token| OpenccJiebaToken {
+                start: token.start,
+                end: token.end,
+                byte_start: token.byte_start,
+                byte_end: token.byte_end,
+            })
+            .collect();
+        Ok(tokens)
+    }));
+
+    match result {
+        Ok(Ok(tokens)) => {
+            if !tokens.is_empty() {
+                let mut tokens = std::mem::ManuallyDrop::new(tokens);
+                unsafe {
+                    output.write(OpenccJiebaTokenBuffer {
+                        data: tokens.as_mut_ptr(),
+                        len: tokens.len(),
+                        capacity: tokens.capacity(),
+                    });
+                }
+            }
+            clear_c_api_last_error();
+            true
+        }
+        Ok(Err(message)) => {
+            set_c_api_last_error(message);
+            false
+        }
+        Err(_) => {
+            set_c_api_last_error("Panic while tokenizing input");
+            false
+        }
+    }
+}
+
+/// Releases the original token allocation and resets its descriptor without
+/// changing the calling thread's last error.
+///
+/// # Safety
+/// Buffer must be NULL or point to an aligned, initialized, exclusively accessed
+/// descriptor that is empty or holds the original unmodified result from this
+/// library. All readers of the allocation must have finished. Do not free a
+/// copy of an owning descriptor or access its records after release.
+#[no_mangle]
+pub unsafe extern "C" fn opencc_jieba_token_buffer_free(buffer: *mut OpenccJiebaTokenBuffer) {
+    if let Some(buffer) = unsafe { buffer.as_mut() } {
+        let OpenccJiebaTokenBuffer {
+            data,
+            len,
+            capacity,
+        } = std::mem::replace(buffer, OpenccJiebaTokenBuffer::EMPTY);
+        if !data.is_null() {
+            drop(unsafe { Vec::from_raw_parts(data.cast_mut(), len, capacity) });
+        }
+    }
+}
 
 /// Segments a UTF-8 string into a NULL-terminated token array.
 ///
@@ -1913,6 +2067,238 @@ mod tests {
             opencc_jieba_utf8_buffer_free(ptr::null_mut());
             assert!(output.data.is_null());
             assert_eq!((output.len, output.capacity), (0, 0));
+        }
+    }
+
+    #[test]
+    fn tokenization_offsets_match_core() {
+        // Each child initializes its global Rayon pool with a known worker count.
+        const CHILD: &str = "OPENCC_CAPI_TOKENIZATION_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            for workers in ["1", "4"] {
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "tests::tokenization_offsets_match_core"])
+                    .env(CHILD, "1")
+                    .env("RAYON_NUM_THREADS", workers)
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+            }
+            return;
+        }
+
+        let mut cc = OpenCC::new();
+        let custom = "甲-乙";
+        let word = CString::new(custom).unwrap();
+        assert!(unsafe {
+            opencc_jieba_add_word(&mut cc, word.as_ptr(), true, 100_000, ptr::null())
+        });
+        let sample =
+            "南京市长江大桥與軟體，甲-乙 WES-5.4.5 C++ C# foo_bar api-v2 Rust-1.75.0\r\n𠀀🙂\0\t!";
+        let mut inputs = vec![String::new(), sample.to_owned(), "甲".repeat(5500)];
+        for size in [16383, 16384, 16385] {
+            let mut input = sample.repeat(size / sample.len());
+            input.push_str(&"x".repeat(size - input.len()));
+            inputs.push(input);
+        }
+
+        for input in inputs {
+            for (mode_id, mode) in [
+                (OPENCC_JIEBA_TOKENIZE_DEFAULT, TokenizeMode::Default),
+                (OPENCC_JIEBA_TOKENIZE_SEARCH, TokenizeMode::Search),
+            ] {
+                for hmm in [false, true] {
+                    let expected = cc.tokenize(&input, mode, hmm);
+                    assert_eq!(expected, cc.jieba.tokenize(&input, mode, hmm));
+                    if input.contains(custom) {
+                        assert!(expected.iter().any(|token| token.word == custom));
+                        if mode == TokenizeMode::Search {
+                            assert!(expected.windows(2).any(|pair| pair[1].start < pair[0].end));
+                        }
+                    }
+                    let mut output = OpenccJiebaTokenBuffer::EMPTY;
+                    assert!(unsafe {
+                        opencc_jieba_tokenize(
+                            &cc,
+                            input.as_ptr().cast(),
+                            input.len(),
+                            mode_id,
+                            hmm,
+                            &mut output,
+                        )
+                    });
+                    assert_eq!(output.len, expected.len());
+                    assert!(output.capacity >= output.len);
+                    if output.len == 0 {
+                        assert!(output.data.is_null());
+                        assert_eq!(output.capacity, 0);
+                    } else {
+                        let records =
+                            unsafe { std::slice::from_raw_parts(output.data, output.len) };
+                        for (record, token) in records.iter().zip(expected) {
+                            assert_eq!(
+                                *record,
+                                OpenccJiebaToken {
+                                    start: token.start,
+                                    end: token.end,
+                                    byte_start: token.byte_start,
+                                    byte_end: token.byte_end
+                                }
+                            );
+                            assert_eq!(&input[record.byte_start..record.byte_end], token.word);
+                        }
+                    }
+                    assert!(get_c_api_last_error().is_none());
+                    unsafe { opencc_jieba_token_buffer_free(&mut output) };
+                    assert!(output.data.is_null());
+                    assert_eq!((output.len, output.capacity), (0, 0));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn token_buffer_ownership_and_diagnostics() {
+        let cc = OpenCC::new();
+        let input = String::from("𠀀\0\r\n");
+        let bytes = input.as_ptr().cast();
+        let invalid_utf8 = [0xff_u8];
+        let mut output = OpenccJiebaTokenBuffer::EMPTY;
+        let mut error_output = OpenccJiebaTokenBuffer::EMPTY;
+        let misaligned_output = (&mut error_output as *mut OpenccJiebaTokenBuffer)
+            .cast::<u8>()
+            .wrapping_add(1)
+            .cast();
+        let misaligned_instance = (&cc as *const OpenCC).cast::<u8>().wrapping_add(1).cast();
+        unsafe {
+            for (instance, data, len, mode, error) in [
+                (
+                    ptr::null(),
+                    bytes,
+                    input.len(),
+                    0,
+                    "Invalid argument: instance/input is NULL",
+                ),
+                (
+                    misaligned_instance,
+                    bytes,
+                    input.len(),
+                    0,
+                    "Invalid argument: instance is misaligned",
+                ),
+                (
+                    &cc,
+                    ptr::null(),
+                    1,
+                    0,
+                    "Invalid argument: instance/input is NULL",
+                ),
+                (
+                    &cc,
+                    bytes,
+                    usize::MAX,
+                    0,
+                    "Invalid argument: input length exceeds isize::MAX",
+                ),
+                (
+                    &cc,
+                    invalid_utf8.as_ptr().cast(),
+                    1,
+                    0,
+                    "Invalid UTF-8 input",
+                ),
+                (&cc, ptr::null(), 0, 2, "Invalid tokenize mode: 2"),
+            ] {
+                assert!(!opencc_jieba_tokenize(
+                    instance,
+                    data,
+                    len,
+                    mode,
+                    true,
+                    &mut output
+                ));
+                assert!(output.data.is_null());
+                assert_eq!((output.len, output.capacity), (0, 0));
+                assert_eq!(get_c_api_last_error().as_deref(), Some(error));
+            }
+            for invalid in [ptr::null_mut(), misaligned_output] {
+                assert!(!opencc_jieba_tokenize(
+                    &cc,
+                    bytes,
+                    input.len(),
+                    0,
+                    true,
+                    invalid
+                ));
+                assert_eq!(
+                    get_c_api_last_error().as_deref(),
+                    Some("Invalid output buffer")
+                );
+            }
+            let mut uninitialized = std::mem::MaybeUninit::<OpenccJiebaTokenBuffer>::uninit();
+            assert!(opencc_jieba_tokenize(
+                &cc,
+                ptr::null(),
+                0,
+                1,
+                true,
+                uninitialized.as_mut_ptr()
+            ));
+            let empty = uninitialized.assume_init();
+            assert!(empty.data.is_null());
+            assert_eq!((empty.len, empty.capacity), (0, 0));
+            assert!(get_c_api_last_error().is_none());
+
+            assert!(opencc_jieba_tokenize(
+                &cc,
+                bytes,
+                input.len(),
+                0,
+                true,
+                &mut output
+            ));
+            drop(input);
+            drop(cc);
+            assert_eq!(output.len, 3);
+            let records = std::slice::from_raw_parts(output.data, output.len);
+            assert_eq!(
+                records,
+                [
+                    OpenccJiebaToken {
+                        start: 0,
+                        end: 1,
+                        byte_start: 0,
+                        byte_end: 4
+                    },
+                    OpenccJiebaToken {
+                        start: 1,
+                        end: 2,
+                        byte_start: 4,
+                        byte_end: 5
+                    },
+                    OpenccJiebaToken {
+                        start: 2,
+                        end: 4,
+                        byte_start: 5,
+                        byte_end: 7
+                    },
+                ]
+            );
+            assert!(!opencc_jieba_tokenize(
+                ptr::null(),
+                ptr::null(),
+                0,
+                0,
+                true,
+                &mut error_output
+            ));
+            let error = get_c_api_last_error();
+            opencc_jieba_token_buffer_free(&mut output);
+            opencc_jieba_token_buffer_free(&mut output);
+            opencc_jieba_token_buffer_free(ptr::null_mut());
+            assert!(output.data.is_null());
+            assert_eq!((output.len, output.capacity), (0, 0));
+            assert_eq!(get_c_api_last_error(), error);
         }
     }
 

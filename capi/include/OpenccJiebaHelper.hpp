@@ -76,6 +76,14 @@ public:
         std::string tag;
     };
 
+    enum class TokenizeMode : uint32_t {
+        Default = OPENCC_JIEBA_TOKENIZE_DEFAULT,
+        Search = OPENCC_JIEBA_TOKENIZE_SEARCH
+    };
+
+    // Owning offset value; no view or pointer into the original input.
+    using Token = OpenccJiebaToken;
+
     /**
      * One keyword and its weight.
      */
@@ -300,6 +308,34 @@ public:
     // ---------------------------
     // Jieba segmentation
     // ---------------------------
+
+    /**
+     * Tokenizes a UTF-8 view, including embedded NULs, into owning offset records.
+     * Offsets are zero-based and end-exclusive; start/end count Unicode scalar
+     * values (not UTF-16 code units). Search may emit overlapping tokens.
+     * Retrieve text with input.substr(token.byte_start, token.byte_end - token.byte_start)
+     * while the original input remains valid and unchanged. Throws std::runtime_error
+     * with the native diagnostic on failure; successful empty input returns an empty vector.
+     */
+    [[nodiscard]] std::vector<Token> tokenize(
+        const std::string_view input,
+        const TokenizeMode mode = TokenizeMode::Default,
+        const bool hmm = true
+    ) const {
+        OpenccJiebaTokenBuffer buffer{};
+        const std::unique_ptr<OpenccJiebaTokenBuffer, decltype(&opencc_jieba_token_buffer_free)>
+            output(&buffer, opencc_jieba_token_buffer_free);
+        if (!opencc_jieba_tokenize(instance_, input.data(), input.size(),
+                                  static_cast<uint32_t>(mode), hmm, &buffer)) {
+            std::string error = takeLastErrorText();
+            if (error.empty() || error == "No error") {
+                error = "Tokenization failed.";
+            }
+            throw std::runtime_error(error);
+        }
+        if (buffer.len == 0) return {};
+        return {buffer.data, buffer.data + buffer.len};
+    }
 
     [[nodiscard]] std::vector<std::string> cut(
         const std::string_view input,

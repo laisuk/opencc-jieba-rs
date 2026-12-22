@@ -16,6 +16,14 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   preserving exact serial order, offsets, and borrowed token text. Uses a 16 KiB
   parallel dispatch threshold and 2 KiB chunk target; other segmentation and
   conversion APIs retain the 5,000-byte threshold.
+- Added `opencc_jieba_tokenize()` and `opencc_jieba_token_buffer_free()` for
+  explicit-length UTF-8 tokenization with offset-only records, plus the C++17
+  `OpenccJiebaHelper::tokenize()` RAII wrapper. Results preserve ordered Unicode
+  scalar and UTF-8 byte offsets, support embedded NULs, and have no borrowed
+  text pointers. The C ABI number remains 1.
+- Added Python ctypes `OpenCC.tokenize()` with immutable offset-only `Token`
+  records, embedded NUL support, exact Search emission order, and guaranteed
+  native buffer cleanup. Requires the new additive C ABI exports.
 - Added `opencc_jieba_convert_utf8()` and `opencc_jieba_utf8_buffer_free()`
   for explicit-length UTF-8 conversion, including embedded NULs, supplementary
   Unicode, and empty input. The Rust-owned result carries a pointer, byte length,

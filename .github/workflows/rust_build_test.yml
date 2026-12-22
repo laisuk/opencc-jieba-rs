@@ -43,7 +43,7 @@ jobs:
           done
 
   native-capi:
-    name: C and C++17 API regression
+    name: C, C++17, and Python API regression
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -57,6 +57,19 @@ jobs:
           c++ -std=c++17 -Wall -Wextra -Werror -I capi/include capi/tests/add_word.cpp -L target/debug -lopencc_jieba_capi -o target/debug/add_word_cpp
           target/debug/add_word_c
           target/debug/add_word_cpp
+          cc -std=c11 -Wall -Wextra -Werror -I capi/include capi/tests/tokenize.c -L target/debug -lopencc_jieba_capi -o target/debug/tokenize_c
+          c++ -std=c++17 -Wall -Wextra -Werror -I capi/include capi/tests/tokenize.cpp -L target/debug -lopencc_jieba_capi -o target/debug/tokenize_cpp
+          for workers in 1 4; do
+            RAYON_NUM_THREADS=$workers target/debug/tokenize_c
+            RAYON_NUM_THREADS=$workers target/debug/tokenize_cpp
+          done
+      - name: Run Python ctypes regressions against the rebuilt library
+        env:
+          OPENCC_JIEBA_TEST_LIBRARY: target/debug/libopencc_jieba_capi.so
+        run: |
+          for workers in 1 4; do
+            RAYON_NUM_THREADS=$workers python3 -m unittest discover -s python -p test_python_api.py -v
+          done
 
   msrv:
     name: Rust 1.75 tests

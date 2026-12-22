@@ -23,6 +23,27 @@ typedef struct OpenccJiebaTag {
     char *tag;
 } OpenccJiebaTag;
 
+/** Stable tokenization mode IDs, passed as uint32_t. */
+enum {
+    OPENCC_JIEBA_TOKENIZE_DEFAULT = 0,
+    OPENCC_JIEBA_TOKENIZE_SEARCH = 1
+};
+
+/** Zero-based, end-exclusive offsets into the original UTF-8 input. */
+typedef struct OpenccJiebaToken {
+    size_t start;      /**< Unicode scalar start (not UTF-16 code units). */
+    size_t end;        /**< Unicode scalar end. */
+    size_t byte_start; /**< UTF-8 byte start. */
+    size_t byte_end;   /**< UTF-8 byte end. */
+} OpenccJiebaToken;
+
+/** Rust-owned read-only contiguous array. Keep the original descriptor intact. */
+typedef struct OpenccJiebaTokenBuffer {
+    const OpenccJiebaToken *data; /**< First record, or NULL if empty. */
+    size_t len;                  /**< Number of readable records. */
+    size_t capacity;             /**< Original Rust allocation capacity in records. */
+} OpenccJiebaTokenBuffer;
+
 
 typedef struct OpenccJiebaUserDictEntry {
     const char *word;
@@ -535,6 +556,44 @@ char *opencc_jieba_detofu(
 /* =========================================================================
  * Segmentation and tagging
  * ========================================================================= */
+
+/**
+ * Tokenizes exactly input_len UTF-8 bytes using DEFAULT (0) or SEARCH (1).
+ * Unsupported modes are rejected. Embedded NULs are accepted; NULL input is
+ * allowed only for zero length.
+ * Search may emit overlapping tokens in Jieba emission order.
+ * Output contains offsets only; no input pointers or token text are retained.
+ *
+ * Keep the instance live, aligned, and unmodified and the input readable,
+ * initialized, and unchanged throughout the call. The input must fit within one
+ * allocation, with input_len at most PTRDIFF_MAX. Output must point to separate, aligned,
+ * exclusively writable storage with no live result and must not overlap input
+ * or instance. It may be uninitialized. Synchronize concurrent access to the
+ * instance and caller-owned storage. NULL or misaligned instance/output pointers
+ * are rejected without dereferencing them.
+ *
+ * Returns true on success and clears the calling thread's last error. On
+ * failure, returns false and sets a diagnostic for opencc_jieba_last_error().
+ * Successful empty output and failures with valid output storage write
+ * {NULL, 0, 0}. Release the original descriptor before reusing it.
+ */
+bool opencc_jieba_tokenize(
+    const void *instance,
+    const char *input,
+    size_t input_len,
+    uint32_t mode,
+    bool hmm,
+    OpenccJiebaTokenBuffer *output
+);
+
+/**
+ * Releases the original result allocation and resets the descriptor to
+ * {NULL, 0, 0}. Accepts NULL and repeated calls on the same reset descriptor.
+ * Pass an aligned, initialized, exclusively accessed original descriptor and
+ * finish reading its records before release. Do not free a copied owning
+ * descriptor or access its allocation after release. Preserves the last error.
+ */
+void opencc_jieba_token_buffer_free(OpenccJiebaTokenBuffer *buffer);
 
 /**
  * @brief Segments text using Jieba default cut mode.
