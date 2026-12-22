@@ -17,3 +17,6 @@ g++ -std=c++17 ^
     -o UseOpenccJiebaHelper
 
 g++ -std=c++17 UseOpenccJiebaHelper.cpp -I . -L . -lopencc_jieba_capi -o UseOpenccJiebaHelper
+
+g++ -std=c++17 capi/demo/win-x64/UseOpenccJiebaHelper.cpp -I capi/include -L target/x86_64-win7-windows-msvc/release -lopencc_jieba_capi -o target/x86_64-win7-windows-msvc/release/UseOpenccJiebaHelper
+target/x86_64-win7-windows-msvc/release/UseOpenccJiebaHelper
