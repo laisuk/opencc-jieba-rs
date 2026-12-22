@@ -2,6 +2,53 @@
 use opencc_jieba_rs::{DetofuMap, OpenCC, OpenccConfig};
 
 #[test]
+fn tokenize_preserves_jieba_tokens_and_offsets() {
+    use opencc_jieba_rs::TokenizeMode;
+
+    let cc = OpenCC::new();
+    for mode in [TokenizeMode::Default, TokenizeMode::Search] {
+        for hmm in [false, true] {
+            assert!(cc.tokenize("", mode, hmm).is_empty());
+            for input in ["南京市长江大桥", "软件與軟體，ASCII 123!\t\r\n𠀀😀龍"]
+            {
+                let tokens = cc.tokenize(input, mode, hmm);
+                assert!(!tokens.is_empty());
+                assert_eq!(tokens, cc.jieba.tokenize(input, mode, hmm));
+                for token in tokens {
+                    let slice = &input[token.byte_start..token.byte_end];
+                    assert_eq!(token.word, slice);
+                    assert_eq!(token.word.as_ptr(), slice.as_ptr());
+                    assert_eq!(token.start, input[..token.byte_start].chars().count());
+                    assert_eq!(token.end, input[..token.byte_end].chars().count());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn tokenize_uses_active_user_dictionary() {
+    use opencc_jieba_rs::{TokenizeMode, UserDictEntry};
+
+    let mut cc = OpenCC::new();
+    let input = "火星詞測試";
+    cc.load_user_dict_entries(&[UserDictEntry {
+        word: input.to_owned(),
+        freq: 100_000,
+        tag: Some("n".to_owned()),
+    }])
+    .unwrap();
+
+    for mode in [TokenizeMode::Default, TokenizeMode::Search] {
+        for hmm in [false, true] {
+            let tokens = cc.tokenize(input, mode, hmm);
+            assert_eq!(tokens, cc.jieba.tokenize(input, mode, hmm));
+            assert!(tokens.iter().any(|token| token.word == input));
+        }
+    }
+}
+
+#[test]
 fn tokenizer_types_are_accessible_to_consumers() {
     use opencc_jieba_rs::{HmmModel, Jieba, JiebaError, Tag, Token, TokenizeMode};
     use std::sync::Arc;

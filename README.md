@@ -151,6 +151,27 @@ not `jieba_rs::Keyword`. Advanced callers can import `Jieba`, `Token`, `Tag`, `T
 The high-level conversion methods still return owned `String` values; internal borrowed
 fast paths do not change those signatures. The C ABI remains version 1.
 
+### Tokenization with offsets
+
+`OpenCC::tokenize()` returns borrowed `Token` records using the active Jieba dictionary
+and the requested HMM setting. It directly tokenizes the original input.
+
+```rust
+use opencc_jieba_rs::{OpenCC, TokenizeMode};
+
+let cc = OpenCC::new();
+let input = "自然語言處理";
+
+for token in cc.tokenize(input, TokenizeMode::Default, true) {
+    assert_eq!(token.word, &input[token.byte_start..token.byte_end]);
+    assert_eq!(token.end - token.start, token.word.chars().count());
+}
+```
+
+Offsets are zero-based and end-exclusive. `start` and `end` count Unicode scalar
+values, while `byte_start` and `byte_end` are UTF-8 byte offsets for slicing the
+original input. `TokenizeMode::Search` may emit overlapping tokens.
+
 ---
 
 ## Unicode compatibility normalization

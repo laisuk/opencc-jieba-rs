@@ -10,6 +10,8 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Added `OpenCC::tokenize()` for direct Jieba tokenization with borrowed token text,
+  Unicode scalar offsets, and UTF-8 byte offsets in default and search modes.
 - Added `opencc_jieba_convert_utf8()` and `opencc_jieba_utf8_buffer_free()`
   for explicit-length UTF-8 conversion, including embedded NULs, supplementary
   Unicode, and empty input. The Rust-owned result carries a pointer, byte length,

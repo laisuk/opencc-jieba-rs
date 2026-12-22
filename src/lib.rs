@@ -223,20 +223,24 @@
 //! [`TokenizeMode`], [`HmmModel`], and [`JiebaError`] are available at the crate root.
 //! The tokenizer implementation module itself remains private.
 //!
+//! Use [`OpenCC::tokenize`] for borrowed tokens from the active Jieba dictionary.
+//! It delegates directly to Jieba on the original input.
+//!
 //! ```rust
-//! use opencc_jieba_rs::{OpenCC, Token, TokenizeMode};
+//! use opencc_jieba_rs::{OpenCC, TokenizeMode};
 //!
 //! let cc = OpenCC::new();
-//! let text = "汉字";
-//! let tokens: Vec<Token<'_>> = cc.jieba.tokenize(text, TokenizeMode::Default, false);
-//! for token in tokens {
-//!     assert_eq!(&text[token.byte_start..token.byte_end], token.word);
+//! let input = "自然語言處理";
+//! for token in cc.tokenize(input, TokenizeMode::Default, true) {
+//!     assert_eq!(token.word, &input[token.byte_start..token.byte_end]);
+//!     assert_eq!(token.end - token.start, token.word.chars().count());
 //! }
 //! ```
 //!
 //! Token `start` / `end` offsets count Unicode scalar values; `byte_start` /
-//! `byte_end` are UTF-8 byte offsets for slicing the original input. End offsets
-//! are exclusive. Tokens borrow the input; tags can also borrow the tokenizer.
+//! `byte_end` are UTF-8 byte offsets for slicing the original input. Both are
+//! zero-based and end-exclusive. [`TokenizeMode::Search`] may emit overlapping
+//! tokens. Tokens borrow the input; tags can also borrow the tokenizer.
 //!
 //! High-level conversion methods continue to return owned `String` values.
 //! Internal `Cow` fast paths avoid unchanged intermediate strings; they do not
@@ -378,6 +382,7 @@
 //! - [`OpenCC::jieba_cut_all`] — Jieba full segmentation mode
 //! - [`OpenCC::jieba_cut_and_join`] — accurate segmentation joined without owned per-token strings
 //! - [`OpenCC::jieba_tag`] — segmentation with POS tags
+//! - [`OpenCC::tokenize`] — borrowed tokens with Unicode scalar and UTF-8 byte offsets
 //! - `OpenCC::keyword_extract_textrank` (requires `keywords`) — keyword extraction using TextRank
 //! - `OpenCC::keyword_extract_tfidf` (requires `keywords`) — keyword extraction using TF-IDF
 //!

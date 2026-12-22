@@ -3,7 +3,7 @@ use crate::dictionary_lib::{
 };
 #[cfg(feature = "keywords")]
 use crate::jieba_rs::Keyword;
-use crate::jieba_rs::{Jieba, Token};
+use crate::jieba_rs::{Jieba, Token, TokenizeMode};
 #[cfg(feature = "keywords")]
 use crate::keyword::{self, keyword_extract_internal, KeywordMethod};
 use crate::opencc_config::OpenccConfig;
@@ -1731,6 +1731,32 @@ impl OpenCC {
         } else {
             ranges.into_iter().flat_map(process_range).collect()
         }
+    }
+
+    /// Tokenizes the original input using the active Jieba dictionary and HMM setting.
+    ///
+    /// Tokens borrow their text from `input`. All offsets are zero-based and
+    /// end-exclusive: `start` and `end` count Unicode scalar values, while
+    /// `byte_start` and `byte_end` are UTF-8 byte offsets for slicing the input.
+    /// [`TokenizeMode::Search`] may emit overlapping tokens.
+    ///
+    /// Delegates directly to [`Jieba::tokenize`] without OpenCC delimiter splitting,
+    /// Rayon processing, normalization, or additional allocations.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use opencc_jieba_rs::{OpenCC, TokenizeMode};
+    ///
+    /// let cc = OpenCC::new();
+    /// let input = "自然語言處理";
+    /// for token in cc.tokenize(input, TokenizeMode::Default, true) {
+    ///     assert_eq!(token.word, &input[token.byte_start..token.byte_end]);
+    ///     assert_eq!(token.end - token.start, token.word.chars().count());
+    /// }
+    /// ```
+    pub fn tokenize<'a>(&self, input: &'a str, mode: TokenizeMode, hmm: bool) -> Vec<Token<'a>> {
+        self.jieba.tokenize(input, mode, hmm)
     }
 
     /// Segments input text using Jieba **accurate mode**.
