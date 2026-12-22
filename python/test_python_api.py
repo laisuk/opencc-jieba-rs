@@ -169,24 +169,24 @@ class TokenizationTests(unittest.TestCase):
                             text,
                             hmm,
                         ) if mode == "default" else cc.jieba_cut_for_search(text, hmm)
-        self.assertEqual(words, legacy)
-        self.assertIn("甲-乙", words)
-        for token, word in zip(tokens, words):
-            self.assertEqual(
-                token.byte_start,
-                byte_offsets[token.start],
-            )
-            self.assertEqual(token.byte_end, byte_offsets[token.end])
-            self.assertEqual(
-                encoded[token.byte_start:token.byte_end].decode(
-                    "utf-8",
-                ),
-                word,
-            )
-        self.assertEqual(
-            any(b.start < a.end for a, b in zip(tokens, tokens[1:])),
-            mode == "search",
-        )
+                        self.assertEqual(words, legacy)
+                        self.assertIn("甲-乙", words)
+                        for token, word in zip(tokens, words):
+                            self.assertEqual(
+                                token.byte_start,
+                                byte_offsets[token.start],
+                            )
+                            self.assertEqual(token.byte_end, byte_offsets[token.end])
+                            self.assertEqual(
+                                encoded[token.byte_start:token.byte_end].decode(
+                                    "utf-8",
+                                ),
+                                word,
+                            )
+                        self.assertEqual(
+                            any(b.start < a.end for a, b in zip(tokens, tokens[1:])),
+                            mode == "search",
+                        )
 
     def test_tokenize_embedded_nul_and_empty(self):
         cc = self.tokenizing_instance()
@@ -226,14 +226,14 @@ class TokenizationTests(unittest.TestCase):
             with mock.patch.object(cc, "opencc_instance", None):
                 with self.assertRaisesRegex(ValueError, "instance/input is NULL"):
                     cc.tokenize("南京市")
-            self.assertEqual(release.call_count, 3)
-            for call in release.call_args_list:
+            for call in tuple(release.call_args_list):
                 buffer = (
                     ctypes.cast(call.args[0], ctypes.POINTER(_TokenBuffer)).contents
                 )
                 self.assertFalse(buffer.data)
                 self.assertEqual((buffer.len, buffer.capacity), (0, 0))
-                self.assertTrue(cc.tokenize("南京市"))
+            self.assertEqual(release.call_count, 3)
+        self.assertTrue(cc.tokenize("南京市"))
 
     def test_tokenize_invalid_arguments_and_older_library(self):
         cc = OpenCC()
