@@ -3,12 +3,24 @@
 Dictionary mutations and other calls on one instance require external synchronization.
 """
 import ctypes as C
-from pathlib import Path
-from .opencc_jieba_rs import OpenCC as _LegacyOpenCC
-
-from typing import Any, Dict, List, Literal, NamedTuple, NoReturn, Optional, Tuple, TypeVar, TypedDict, Union, overload
 import sys
+from pathlib import Path
+from typing import (
+    Any,
+    Dict,
+    List,
+    Literal,
+    NamedTuple,
+    NoReturn,
+    Optional,
+    Tuple,
+    TypedDict,
+    Union,
+    overload,
+)
 from typing import TYPE_CHECKING, TypeVar
+
+from .opencc_jieba_rs import OpenCC as _LegacyOpenCC
 
 if sys.version_info >= (3, 12):
     from typing import override
