@@ -7,6 +7,7 @@ to stderr so redirected output contains only the requested text.
 import argparse
 import codecs
 import io
+import json
 import os
 import sys
 from pathlib import Path
@@ -40,8 +41,9 @@ class CliArgs(argparse.Namespace):
     custom_dict: Optional[List[str]] = None
     user_dict_file: Optional[List[str]] = None
     mode: str = "cut"
-    delim: Optional[str] = " "
-    separator: Optional[str] = "/"
+    delim: Optional[str] = None
+    separator: Optional[str] = None
+    show_offsets: bool = False
     no_hmm: bool = False
     format: Optional[str] = None
     keep_font: bool = False
@@ -399,6 +401,14 @@ def subcommand_convert(args: CliArgs) -> int:
 
 
 def subcommand_segment(args: CliArgs) -> int:
+    if args.show_offsets:
+        if args.mode not in ("cut", "search"):
+            print("--show-offsets requires --mode cut or search", file=sys.stderr)
+            return 1
+        if args.delim is not None or args.separator is not None:
+            print("--show-offsets conflicts with --delim and --separator", file=sys.stderr)
+            return 1
+
     if not validate_input_output_paths(args.input, args.output):
         return 1
 
@@ -428,10 +438,22 @@ def subcommand_segment(args: CliArgs) -> int:
         delim = args.delim if args.delim is not None else " "
         separator = args.separator if args.separator is not None else "/"
         hmm = not args.no_hmm
-        output_str = opencc.jieba_segment_join(
-            input_str, mode=mode, delim=delim, hmm=hmm, separator=separator
-        )
-    except ValueError as ex:
+        if args.show_offsets:
+            tokenize_mode = "search" if mode == "search" else "default"
+            rows = ["word\tstart\tend\tbyte_start\tbyte_end\n"]
+            for token in opencc.tokenize(input_str, mode=tokenize_mode, hmm=hmm):
+                # JSON string escaping without the surrounding quotes.
+                word = json.dumps(input_str[token.start:token.end], ensure_ascii=False)[1:-1]
+                rows.append(
+                    f"{word}\t{token.start}\t{token.end}\t"
+                    f"{token.byte_start}\t{token.byte_end}\n"
+                )
+            output_str = "".join(rows)
+        else:
+            output_str = opencc.jieba_segment_join(
+                input_str, mode=mode, delim=delim, hmm=hmm, separator=separator
+            )
+    except (RuntimeError, ValueError) as ex:
         print(f"❌ Segmentation failed: {ex}", file=sys.stderr)
         return 1
 
@@ -724,15 +746,15 @@ def build_parser() -> argparse.ArgumentParser:
         "-d",
         "--delim",
         metavar="<char>",
-        default=" ",
-        help="Text between tokens; use an empty string to concatenate tokens.",
+        default=argparse.SUPPRESS,
+        help="Text between tokens (default: space); use an empty string to concatenate tokens.",
     )
     _ = parser_segment.add_argument(
         "-s",
         "--separator",
         metavar="<char>",
-        default="/",
-        help="Text between each word and its POS tag; used only in tag mode.",
+        default=argparse.SUPPRESS,
+        help="Text between each word and its POS tag (default: /); used only in tag mode.",
     )
     _ = parser_segment.add_argument(
         "--no-hmm",
@@ -748,6 +770,11 @@ def build_parser() -> argparse.ArgumentParser:
             "cut: accurate words; search: overlapping tokens for indexing; "
             "full: dictionary matches without disambiguation; tag: word/POS pairs."
         ),
+    )
+    _ = parser_segment.add_argument(
+        "--show-offsets",
+        action="store_true",
+        help="Output escaped token text and scalar/UTF-8 byte offsets as TSV (cut/search only).",
     )
     add_normalization_options(parser_segment, "segmentation")
     add_user_dict_option(parser_segment)

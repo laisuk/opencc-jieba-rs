@@ -10,6 +10,11 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Added `opencc-jieba segment --show-offsets` for cut and search modes, emitting
+  escaped token text and zero-based, end-exclusive Unicode scalar and UTF-8
+  byte offsets as TSV in native token order after CLI input preprocessing.
+  The Python CLI supports the same flag with JSON-escaped word fields.
+
 - Added `OpenCC::tokenize()` for direct Jieba tokenization with borrowed token text,
   Unicode scalar offsets, and UTF-8 byte offsets in default and search modes.
   Supports parallel tokenization at independent Jieba run boundaries while

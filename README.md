@@ -490,6 +490,20 @@ Tokenization requires a native library exporting `opencc_jieba_tokenize()` and
 operations; calling `tokenize()` with one raises `RuntimeError` with an update
 diagnostic. Invalid modes and native failures raise `ValueError`.
 
+The Python CLI also supports `python -m opencc_jieba_rs segment --show-offsets`
+with `--mode cut` or `--mode search`. It emits the same five TSV columns
+(`word`, `start`, `end`, `byte_start`, `byte_end`) in native order. The
+word field uses JSON string escaping without surrounding quotes; recover it
+with `json.loads('"' + field + '"')`. Explicit delimiters/separators and
+`full` or `tag` mode are incompatible. Empty input emits only the header.
+
+Offsets index the Python CLI's decoded and optionally normalized input.
+File input uses universal newline translation (CRLF and CR become LF),
+while piped stdin preserves decoded line endings and trailing newlines.
+BOM handling follows the selected Python input codec (for example,
+`utf-8-sig` strips a UTF-8 BOM). Both normalization options run before
+tokenization; extended normalization takes precedence.
+
 For repository testing with the newly built library without replacing a bundled
 binary, set `OPENCC_JIEBA_TEST_LIBRARY` to its path and run
 `python -m unittest discover -s python -p test_python_api.py -v`.
@@ -1001,6 +1015,7 @@ Options:
   -d, --delim <character>      Delimiter character for segmented text (use " " for space) [default: /]
   -s, --separator <character>  Separator character for segmented mode=tag (use " " for space) [default: /]
   -m, --mode <mode>            Segmentation mode: cut | search | all | tag [default: cut] [possible values: cut, search, all, tag]
+      --show-offsets           Output escaped token text and scalar/UTF-8 byte offsets as TSV (cut/search only)
       --no-hmm                 Disable HMM for segmentation and tagging
   -U, --user-dict-file <FILE>  Jieba user dictionary file; may be specified multiple times
   -n, --norm-compat            Normalize CJK Compatibility Ideographs before processing
@@ -1009,6 +1024,26 @@ Options:
       --out-enc <encoding>      Output encoding: UTF-8, UTF-16LE (Unicode), UTF-16BE, GB18030, GBK, GB2312, Big5, Shift-JIS, etc. (UTF-16 output includes BOM) [default: UTF-8]
   -h, --help                   Print help
 ```
+
+Use `opencc-jieba segment --show-offsets --mode search` (or `--mode cut`)
+to output TSV with a header and columns `word`, `start`, `end`,
+`byte_start`, and `byte_end`. Token text uses Rust's reversible
+`str::escape_debug()` convention (including escaped backslashes, tabs, newlines,
+NULs and Unicode escapes). Search mode preserves native emission order and
+overlapping tokens. Offsets are zero-based and end-exclusive, measured in
+Unicode scalar values and UTF-8 bytes respectively. Empty input emits only
+the header. Modes `all` and `tag` and explicit `--delim` or `--separator`
+options are incompatible with this flag.
+
+Offsets index the decoded, preprocessed segmentation input. With literal
+UTF-8 input encoding, a leading UTF-8 BOM is retained for UTF-8 output and
+removed for other output encodings, as in ordinary segmentation. Other
+input encodings use the existing decoder's BOM handling. Stdin converts CRLF
+and standalone CR to LF and removes all trailing LFs; file input preserves
+line endings and trailing newlines. Optional `--norm-compat` and
+`--norm-compat-extended` normalization may change characters and their lengths
+before offsets are calculated (extended normalization takes precedence).
+Output encoding follows the existing CLI rules below.
 
 For both `convert` and `segment`, `--out-enc` accepts `cp1200` and `Unicode`
 for UTF-16LE and `cp1201` and `UnicodeFFFE` for UTF-16BE. If a legacy

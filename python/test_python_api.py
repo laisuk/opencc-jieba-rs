@@ -7,6 +7,7 @@ additive exports without replacing a bundled platform binary.
 import contextlib
 import ctypes
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -292,6 +293,77 @@ class CliTests(unittest.TestCase):
             ])[0],
             1,
         )
+
+    def test_segment_offsets_native_parity(self):
+        text = "南京市长江大桥𠀀 A+B C# foo_bar\r\n\t\0\\\r末尾\n"
+        cc = OpenCC()
+        for mode in ("cut", "search"):
+            for hmm in (True, False):
+                args = ["segment", "--show-offsets", "--mode", mode]
+                if not hmm:
+                    args.append("--no-hmm")
+                with mock.patch("sys.stdin", io.StringIO(text)), \
+                        contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(main(args), 0)
+                lines = output.getvalue().split("\n")
+                self.assertEqual(lines[0], "word\tstart\tend\tbyte_start\tbyte_end")
+                self.assertEqual(lines[-1], "")
+                rows = []
+                for line in lines[1:-1]:
+                    word, *offsets = line.split("\t")
+                    rows.append((json.loads('"' + word + '"'), tuple(map(int, offsets))))
+                expected = [
+                    (text[token.start:token.end], tuple(token))
+                    for token in cc.tokenize(
+                        text, mode="default" if mode == "cut" else "search", hmm=hmm,
+                    )
+                ]
+                self.assertEqual(rows, expected)
+        with mock.patch("sys.stdin", io.StringIO("")), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(["segment", "--show-offsets"]), 0)
+        self.assertEqual(output.getvalue(), "word\tstart\tend\tbyte_start\tbyte_end\n")
+
+    def test_segment_offsets_invalid_combinations(self):
+        for options in (
+                ["--mode", "full"], ["--mode", "tag"],
+                ["--delim", " "], ["-d", ""], ["--separator", "/"], ["-s", "/"],
+        ):
+            with mock.patch("opencc_jieba_rs.__main__.build_jieba") as build, \
+                    mock.patch("opencc_jieba_rs.__main__.read_text_input") as read:
+                status, error = run_cli(["segment", "--show-offsets", *options])
+            self.assertEqual(status, 1)
+            self.assertIn("--show-offsets", error)
+            build.assert_not_called()
+            read.assert_not_called()
+
+    def test_segment_offsets_file_normalization_and_dictionary(self):
+        source, target = self.root / "input.txt", self.root / "output.tsv"
+        dictionary = self.root / "words.txt"
+        text = "神㍿南京市长江大桥𠀀\r\n"
+        source.write_bytes(text.encode("utf-8-sig"))
+        dictionary.write_text("南京市长江大桥 100000000 n\n", encoding="utf-8")
+        cc = OpenCC.from_user_dict_files(files=[str(dictionary)])
+        for flag, normalized in (
+                ("--norm-compat", cc.normalize_compat(text.replace("\r\n", "\n"))),
+                ("--norm-compat-extended", cc.normalize_compat_extended(text.replace("\r\n", "\n"))),
+        ):
+            status, error = run_cli([
+                "segment", "--show-offsets", "--mode", "search", "--no-hmm",
+                "-i", str(source), "-o", str(target), "-U", str(dictionary),
+                "--in-enc", "utf-8-sig", "--out-enc", "utf-16", flag,
+            ])
+            self.assertEqual(status, 0, error)
+            lines = target.read_text(encoding="utf-16").split("\n")
+            self.assertEqual(lines[0], "word\tstart\tend\tbyte_start\tbyte_end")
+            expected = [
+                "\t".join([
+                    json.dumps(normalized[token.start:token.end], ensure_ascii=False)[1:-1],
+                    *map(str, token),
+                ])
+                for token in cc.tokenize(normalized, mode="search", hmm=False)
+            ]
+            self.assertEqual(lines[1:], expected + [""])
 
     def test_office_pipeline_and_filename(self):
         source = self.root / '汉语.docx'
