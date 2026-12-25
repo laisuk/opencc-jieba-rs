@@ -104,6 +104,11 @@ fn main() {
 }
 ```
 
+With HMM enabled, Jieba can use the original Simplified Chinese emission probabilities
+for Traditional characters missing from the model. The build uses all eligible
+`dicts/STCharacters.txt` candidates and preserves partial model entries. See the
+[coverage audit and segmentation examples](dev-docs/hmm-cross-script-expansion.md).
+
 For joined segmentation, `cc.jieba_cut_and_join(text, hmm, delimiter)` produces the same
 text as `cc.jieba_cut(text, hmm).join(delimiter)` while avoiding an owned string per token.
 Punctuation and whitespace tokens are preserved, including their separators.

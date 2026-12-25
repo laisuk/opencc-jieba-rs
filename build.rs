@@ -1,6 +1,51 @@
 use std::collections::BTreeMap;
 use std::{fs, path::PathBuf};
 
+const HMM_HAN_MIN: u32 = 0x4E00;
+const HMM_HAN_MAX: u32 = 0x9FD5;
+
+// Read only original vectors. A conflict stays unresolved even if a later
+// mapping repeats one of its parents.
+pub(crate) fn inherited_parents(
+    originals: &BTreeMap<char, [String; 4]>,
+    dictionary: &str,
+) -> BTreeMap<char, char> {
+    let in_range = |c: char| (HMM_HAN_MIN..=HMM_HAN_MAX).contains(&(c as u32));
+    let mut parents = BTreeMap::new();
+    for line in dictionary.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(key) = fields.next() else { continue };
+        let mut chars = key.chars();
+        let parent = chars.next().unwrap();
+        if chars.next().is_some() || !originals.contains_key(&parent) {
+            continue;
+        }
+        for word in fields {
+            let mut chars = word.chars();
+            let child = chars.next().unwrap();
+            if chars.next().is_some() || !in_range(child) || originals.contains_key(&child) {
+                continue;
+            }
+            parents
+                .entry(child)
+                .and_modify(|previous: &mut Option<char>| {
+                    if let Some(other) = *previous {
+                        if originals[&other] != originals[&parent] {
+                            *previous = None;
+                        } else {
+                            *previous = Some(other.min(parent));
+                        }
+                    }
+                })
+                .or_insert(Some(parent));
+        }
+    }
+    parents
+        .into_iter()
+        .filter_map(|(c, p)| p.map(|s| (c, s)))
+        .collect()
+}
+
 fn generate_hmm_data() {
     let hmm_data = include_str!("src/jieba_rs/hmm.model");
     let mut output = String::new();
@@ -51,15 +96,18 @@ fn generate_hmm_data() {
     // a direct index over that range: `EMIT_INDEX` maps `ch - EMIT_MIN_CHAR`
     // to a row of `EMIT_PROBS`, or `EMIT_NONE`. Keys outside the range can
     // never be looked up and are dropped.
-    const HMM_HAN_MIN: u32 = 0x4E00;
-    const HMM_HAN_MAX: u32 = 0x9FD5;
     let in_range: Vec<(u32, &[String; 4])> = emit_probs
         .iter()
         .map(|(ch, probs)| (*ch as u32, probs))
         .filter(|(ch, _)| (HMM_HAN_MIN..=HMM_HAN_MAX).contains(ch))
         .collect();
-    let min_char = in_range.first().map_or(HMM_HAN_MIN, |(ch, _)| *ch);
-    let max_char = in_range.last().map_or(HMM_HAN_MIN, |(ch, _)| *ch);
+    let inherited = inherited_parents(&emit_probs, include_str!("dicts/STCharacters.txt"));
+    let characters = in_range
+        .iter()
+        .map(|(ch, _)| *ch)
+        .chain(inherited.keys().map(|&c| c as u32));
+    let min_char = characters.clone().min().unwrap_or(HMM_HAN_MIN);
+    let max_char = characters.max().unwrap_or(HMM_HAN_MIN);
     let index_len = (max_char - min_char + 1) as usize;
     assert!(
         in_range.len() < u16::MAX as usize,
@@ -69,6 +117,13 @@ fn generate_hmm_data() {
     let mut index = vec![u16::MAX; index_len];
     for (row, (ch, _)) in in_range.iter().enumerate() {
         index[(ch - min_char) as usize] = row as u16;
+    }
+
+    // Original rows are fixed before aliases are installed.
+    for (child, parent) in inherited {
+        let row = index[(parent as u32 - min_char) as usize];
+        assert_ne!(row, u16::MAX);
+        index[(child as u32 - min_char) as usize] = row;
     }
 
     output.push_str(&format!(
@@ -110,5 +165,6 @@ fn generate_hmm_data() {
 
 fn main() {
     println!("cargo:rerun-if-changed=src/jieba_rs/hmm.model");
+    println!("cargo:rerun-if-changed=dicts/STCharacters.txt");
     generate_hmm_data();
 }

@@ -10,6 +10,9 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Jieba HMM segmentation shares existing emission rows for 142 previously missing
+  Traditional characters. This keeps 凶燄 intact in s2t and converts 製坏 to 制坯 in t2s.
+
 - Jieba user files accept `word` and `word tag` with automatic frequencies in load order.
   The CLI reports the failing `-U` path and dictionary error before segmentation input.
 

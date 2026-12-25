@@ -38,6 +38,7 @@ include = [
     # Documentation
     "/Cargo.toml",
     "/README.md",
+    "/dev-docs/hmm-cross-script-expansion.md",
     "/CHANGELOG.md",
     "/DETOFU_USER_GUIDE.md",
     "/MSRV-1.75.0-GUIDE.md",
@@ -46,6 +47,7 @@ include = [
     "/JIEBA-LICENSE",
     "/THIRD_PARTY_NOTICES.md",
     "dicts/LICENSE",
+    "dicts/STCharacters.txt",
     "src/jieba_rs/VENDOR_NOTES.md",
     "src/zstd/NOTICE.md",
     "src/zstd/LICENSE-RUZSTD",

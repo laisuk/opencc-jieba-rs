@@ -1,5 +1,12 @@
 # Private Jieba maintenance notes
 
+## Local emission index expansion
+
+The crate build script uses the root `dicts/STCharacters.txt` to alias missing
+characters to original emission rows. Keep the vendored model intact when refreshing
+Jieba. Recheck coverage, conflicts and table sizes with `cargo test --test hmm_expansion`
+and repeat the [phrase audit](../../dev-docs/hmm-cross-script-expansion.md) after model or dictionary changes.
+
 ## Origin and confidence
 
 The upstream Rust project is [jieba-rs](https://github.com/messense/jieba-rs),

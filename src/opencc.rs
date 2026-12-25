@@ -1786,7 +1786,8 @@ impl OpenCC {
     /// # Notes
     ///
     /// - This is the **default Jieba segmentation mode**.
-    /// - It balances segmentation accuracy and token count.
+    /// - With HMM enabled, missing Traditional forms can share the original Simplified
+    ///   emission vector at build time. Existing partial vectors take precedence.
     /// - Parallel execution is used for sufficiently large inputs with multiple independent chunks.
     ///
     /// # Example
