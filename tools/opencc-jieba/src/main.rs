@@ -184,7 +184,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match matches.subcommand() {
         Some(("convert", sub_matches)) => handle_convert(sub_matches)?,
         Some(("office", sub_matches)) => handle_office(sub_matches)?,
-        Some(("segment", sub_matches)) => handle_segment(sub_matches)?,
+        Some(("segment", sub_matches)) => {
+            if let Err(err) = handle_segment(sub_matches) {
+                eprintln!("Error: {err}");
+                std::process::exit(1);
+            }
+        }
         _ => unreachable!("Clap ensures only valid subcommands are passed"),
     }
 
@@ -220,7 +225,7 @@ fn user_dict_arg() -> Arg {
         .long("user-dict-file")
         .value_name("FILE")
         .action(clap::ArgAction::Append)
-        .help("Jieba user dictionary file; may be specified multiple times")
+        .help("Jieba dictionary: word [freq] [tag]. Omitted frequencies are suggested automatically. Repeat -U in loading order.")
 }
 
 fn common_args() -> Vec<Arg> {
@@ -404,7 +409,9 @@ fn load_user_dict_files(
 ) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(paths) = matches.get_many::<String>("user-dict-file") {
         for path in paths {
-            opencc.load_user_dict(path)?;
+            opencc
+                .load_user_dict(path)
+                .map_err(|err| format!("failed to load -U dictionary '{path}': {err}"))?;
         }
     }
 
@@ -576,6 +583,7 @@ fn handle_segment(matches: &ArgMatches) -> Result<(), Box<dyn std::error::Error>
     }
 
     let mut opencc = OpenCC::new();
+    load_user_dict_files(&mut opencc, matches)?;
 
     let is_console = input_file.is_none();
     let mut input: Box<dyn Read> = match input_file {
@@ -595,7 +603,6 @@ fn handle_segment(matches: &ArgMatches) -> Result<(), Box<dyn std::error::Error>
 
     let mut input_str = decode_input(&buffer, in_enc)?;
 
-    load_user_dict_files(&mut opencc, matches)?;
     if is_console {
         input_str = normalize_line_endings(&input_str);
         // Remove trailing submit newline from interactive console input

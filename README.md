@@ -796,7 +796,7 @@ modification, and other owners retain their original dictionary. An unshared tok
 This changes the instance's Jieba segmentation dictionary, not `OpenCC` conversion mappings.
 
 Use `load_user_dict()` for dictionary files, or `load_user_dict_entries()` for multiple in-memory `UserDictEntry` values
-with required frequencies. `add_word()` is convenient for a single word and also supports automatic frequency selection.
+with explicit frequencies for in-memory entries. `add_word()` is convenient for a single word and also supports automatic frequency selection.
 The public `pub jieba: Arc<Jieba>` field remains available for advanced direct Jieba access.
 
 ### Add a word with Simplified/Traditional variants
@@ -919,10 +919,10 @@ network data. In-memory Jieba entries affect tokenization only; they do not modi
 
 ### User dictionary format
 
-The user dictionary must follow the `jieba-rs` format:
+Use one whitespace-separated entry per line:
 
 ```text
-word freq [tag]
+word [freq] [tag]
 ```
 
 Example:
@@ -937,25 +937,18 @@ OpenAI 100000
 ChatGPT 100000
 ```
 
-> Note:
-> - `freq` is required
-> - `freq` must be a valid integer
-> - `tag` is optional
-> - lines containing only `word` are not supported
-
-For tagged entries, use:
+Jieba suggests missing frequencies in file order, including across repeated `-U` files in command-line order.
+Explicit frequencies are nonnegative integers, including zero. A tag without a frequency must contain only letters.
+Blank lines are ignored. A malformed entry rejects the whole file.
 
 ```text
-帕兰提尔 100000 nz
+衹見樹木
+鲗鱼涌
+繫結 v
+写程序 3
+小程序 10000 n
 ```
 
-For untagged entries, use:
-
-```text
-OpenAI 100000
-```
-
-Do not omit the frequency or put the tag in the frequency field.
 
 User dictionaries are loaded into the current tokenizer in order.  
 Conflict handling follows `jieba-rs` behavior.

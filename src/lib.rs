@@ -161,12 +161,11 @@
 //! an existing [`OpenCC`] instance. Entries use the format:
 //!
 //! ```text
-//! word freq [tag]
+//! word [freq] [tag]
 //! ```
 //!
-//! The `freq` field is required and must be a valid integer. The POS `tag`
-//! field is optional. Lines containing only `word`, or `word tag` without an
-//! integer frequency, are rejected before data is passed to the vendored tokenizer.
+//! Jieba suggests omitted frequencies in file order. Explicit frequencies may
+//! be zero. A tag without a frequency must consist of letters only.
 //!
 //! ```no_run
 //! use opencc_jieba_rs::OpenCC;

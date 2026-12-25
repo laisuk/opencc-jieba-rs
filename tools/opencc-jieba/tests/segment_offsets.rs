@@ -157,3 +157,61 @@ fn offsets_match_file_input_with_custom_dictionary_and_encoding() {
         native(&cc, input, TokenizeMode::Search, false)
     );
 }
+
+#[test]
+fn ordered_user_files_and_transactional_errors() {
+    let path = std::env::temp_dir().join(format!("jieba-{}.txt", std::process::id()));
+    let second = path.with_extension("second.txt");
+    std::fs::write(&path, "衹見樹木\n鲗鱼涌\n繫結\n").unwrap();
+    let mut cc = OpenCC::new();
+    let snapshot = cc.jieba.clone();
+    cc.load_user_dict(&path).unwrap();
+    assert!(!std::sync::Arc::ptr_eq(&snapshot, &cc.jieba));
+    for word in ["衹見樹木", "鲗鱼涌", "繫結"] {
+        for hmm in [false, true] {
+            assert_eq!(cc.jieba_cut(word, hmm), vec![word]);
+        }
+    }
+    std::fs::write(&second, "鲗鱼涌 10000 n\n鲗鱼涌 0\n繫結 v\n").unwrap();
+    cc.load_user_dict(&second).unwrap();
+    let result = segment()
+        .arg("-U")
+        .arg(&path)
+        .arg("-U")
+        .arg(&second)
+        .arg("--no-hmm")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn();
+    let mut child = result.unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all("鲗鱼涌".as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        native(&cc, "鲗鱼涌", TokenizeMode::Default, false)
+    );
+
+    let before = cc.jieba.clone();
+    std::fs::write(&second, "新詞條\n錯誤 3x\n").unwrap();
+    assert!(cc.load_user_dict(&second).is_err());
+    assert!(std::sync::Arc::ptr_eq(&before, &cc.jieba));
+    let output = segment()
+        .arg("-U")
+        .arg(&path)
+        .arg("-U")
+        .arg(&second)
+        .output()
+        .unwrap();
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert!(error.contains(second.to_str().unwrap()), "{error}");
+    assert!(error.contains("line 2 invalid frequency"), "{error}");
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(second).unwrap();
+}

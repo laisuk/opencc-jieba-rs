@@ -307,7 +307,7 @@ pub enum OpenccError {
     /// User dictionaries should use the jieba-rs format:
     ///
     /// ```text
-    /// word freq [tag]
+    /// word [freq] [tag]
     /// ```
     ///
     /// Example:
@@ -378,10 +378,10 @@ impl std::error::Error for OpenccError {
 /// Jieba user dictionary file:
 ///
 /// ```text
-/// word freq [tag]
+/// word [freq] [tag]
 /// ```
 ///
-/// The frequency is required and influences Jieba's segmentation behavior.
+/// For structured entries the frequency is required and influences Jieba's segmentation behavior.
 /// The part-of-speech tag is optional.
 ///
 /// This type is intended for applications that already hold custom terms in
@@ -784,8 +784,7 @@ impl OpenCC {
     ///
     /// # Jieba sharing behavior
     ///
-    /// User-dictionary changes are applied to a cloned tokenizer and this
-    /// `OpenCC` instance is then switched to the updated tokenizer.
+    /// User-dictionary changes are applied after validation, cloning only when shared.
     ///
     /// Existing clones of [`OpenCC::jieba`] continue referring to the previous
     /// tokenizer snapshot. Newly obtained clones use the updated tokenizer.
@@ -795,7 +794,7 @@ impl OpenCC {
     /// The file must follow the `jieba-rs` format:
     ///
     /// ```text
-    /// word freq [tag]
+    /// word [freq] [tag]
     /// ```
     ///
     /// Example:
@@ -806,21 +805,11 @@ impl OpenCC {
     /// 区块链 10 nz
     /// ```
     ///
-    /// > Note: `freq` is always required and must be a valid integer.
-    /// > `tag` is optional. Formats like `word` or `word tag` are **not supported**.
+    /// Omit the frequency to let Jieba suggest it in file order, as in
+    /// `word` or `word tag`. A standalone tag must contain only letters.
+    /// Explicit frequencies are unsigned integers, including zero.
     ///
-    /// # Errors
-    ///
-    /// Returns an error if:
-    ///
-    /// - the file cannot be opened
-    /// - the dictionary format is invalid
-    /// - the internal tokenizer is already shared
-    ///
-    /// # Notes
-    ///
-    /// This method must be called before the instance is shared across threads.
-    /// After sharing, the tokenizer becomes immutable.
+    /// I/O or format errors leave the tokenizer unchanged.
     ///
     /// # Examples
     ///
@@ -835,22 +824,14 @@ impl OpenCC {
     /// ```
     pub fn load_user_dict<P: AsRef<Path>>(&mut self, path: P) -> Result<(), OpenccError> {
         let file = File::open(path).map_err(OpenccError::UserDictIo)?;
-        let reader = BufReader::new(file);
-
-        let validated = validate_user_dict_format(reader)?;
-        let mut reader = BufReader::new(validated.as_bytes());
-
-        // 1. clone current jieba (cheap enough, done rarely)
-        let mut new_jieba = (*self.jieba).clone();
-
-        // 2. apply changes to clone
-        new_jieba
-            .load_dict(&mut reader)
-            .map_err(|e| OpenccError::UserDictParse(e.to_string()))?;
-
-        // 3. swap only if success
-        self.jieba = Arc::new(new_jieba);
-
+        let mut reader = BufReader::new(file);
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut reader, &mut text).map_err(OpenccError::UserDictIo)?;
+        let entries = parse_user_dict(&text)?;
+        let jieba = Arc::make_mut(&mut self.jieba);
+        for (word, freq, tag) in entries {
+            jieba.add_word(word, freq, tag);
+        }
         Ok(())
     }
 
@@ -865,9 +846,7 @@ impl OpenCC {
     /// - a required frequency
     /// - an optional part-of-speech tag
     ///
-    /// Entries are applied to a cloned Jieba tokenizer first. The current tokenizer
-    /// is replaced only after all entries have been successfully added, preserving
-    /// the existing instance if loading fails.
+    /// All entries are validated before updates begin. Shared tokenizers are cloned on write.
     ///
     /// This method affects Jieba segmentation only. It does not modify OpenCC
     /// conversion dictionaries.
@@ -907,19 +886,18 @@ impl OpenCC {
     /// # Since
     /// v0.8.0
     pub fn load_user_dict_entries(&mut self, entries: &[UserDictEntry]) -> Result<(), OpenccError> {
-        let mut new_jieba = (*self.jieba).clone();
-
         for entry in entries {
             if entry.word.is_empty() {
                 return Err(OpenccError::UserDictParse(
                     "user dictionary word must not be empty".to_string(),
                 ));
             }
-
-            new_jieba.add_word(&entry.word, Some(entry.freq), entry.tag.as_deref());
         }
 
-        self.jieba = Arc::new(new_jieba);
+        let jieba = Arc::make_mut(&mut self.jieba);
+        for entry in entries {
+            jieba.add_word(&entry.word, Some(entry.freq), entry.tag.as_deref());
+        }
 
         Ok(())
     }
@@ -3796,86 +3774,80 @@ pub(crate) fn strip_newlines_cow(input: &str) -> Cow<'_, str> {
     }
 }
 
-/// Validates and normalizes a Jieba user dictionary according to the
-/// `opencc-jieba-rs` format contract.
-///
-/// This function enforces the crate's line format before passing data to
-/// the underlying Jieba loader.
-///
-/// # Format
-///
-/// Each non-empty line must follow:
-///
-/// ```text
-/// word freq [tag]
-/// ```
-///
-/// - `word`: the token to insert into the dictionary
-/// - `freq`: a required integer frequency
-/// - `tag`: an optional part-of-speech tag
-///
-/// # Behavior
-///
-/// - Empty lines are ignored
-/// - Leading/trailing whitespace is trimmed
-/// - Lines are normalized into a newline-separated `String`
-/// - The returned string is safe to pass into `jieba-rs`
-///
-/// # Errors
-///
-/// Returns [`OpenccError::UserDictParse`] if:
-///
-/// - a line does not contain 2 or 3 whitespace-separated fields
-/// - the `freq` field is not a valid integer
-///
-/// Returns [`OpenccError::UserDictIo`] if:
-///
-/// - reading from the input fails
-///
-/// # Notes
-///
-/// This function intentionally requires an explicit integer frequency even
-/// though `jieba-rs` may accept incomplete entries. This ensures predictable
-/// behavior and avoids silent parsing issues.
-fn validate_user_dict_format<R: BufRead>(reader: R) -> Result<String, OpenccError> {
-    let mut validated = String::new();
+type ParsedUserEntry<'a> = (&'a str, Option<usize>, Option<&'a str>);
 
-    for (idx, line) in reader.lines().enumerate() {
-        let line = line.map_err(OpenccError::UserDictIo)?;
-        let trimmed = line.trim();
-
-        if trimmed.is_empty() {
+/// Validate the entire file before mutating the tokenizer. Suggestions are
+/// deferred until application so they see all preceding entries.
+fn parse_user_dict(text: &str) -> Result<Vec<ParsedUserEntry<'_>>, OpenccError> {
+    let mut entries = Vec::new();
+    for (idx, line) in text.lines().enumerate() {
+        let mut fields = line.split_whitespace();
+        let Some(word) = fields.next() else {
             continue;
-        }
-
-        let parts: Vec<&str> = trimmed.split_whitespace().collect();
-
-        if parts.len() != 2 && parts.len() != 3 {
+        };
+        let second = fields.next();
+        let third = fields.next();
+        if fields.next().is_some() {
             return Err(OpenccError::UserDictParse(format!(
-                "line {} invalid format: expected `word freq [tag]`",
+                "line {} invalid format: expected `word [freq] [tag]`",
                 idx + 1
             )));
         }
-
-        if parts[1].parse::<usize>().is_err() {
+        let (freq, tag) = match second {
+            None => (None, None),
+            Some(value) => match value.parse::<usize>() {
+                Ok(freq) => (Some(freq), third),
+                Err(_) if third.is_none() && value.chars().all(char::is_alphabetic) => {
+                    (None, Some(value))
+                }
+                Err(_) => {
+                    return Err(OpenccError::UserDictParse(format!(
+                        "line {} invalid frequency `{}`",
+                        idx + 1,
+                        value
+                    )));
+                }
+            },
+        };
+        if tag.is_some_and(|tag| tag.contains('\0')) {
             return Err(OpenccError::UserDictParse(format!(
-                "line {} invalid frequency `{}`",
-                idx + 1,
-                parts[1]
+                "line {} tag must not contain NUL",
+                idx + 1
             )));
         }
-
-        validated.push_str(trimmed);
-        validated.push('\n');
+        entries.push((word, freq, tag));
     }
-
-    Ok(validated)
+    Ok(entries)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn user_dictionary_formats_and_errors() {
+        assert_eq!(
+            parse_user_dict("甲\n乙 0\n丙 v\n丁 3 n").unwrap(),
+            vec![
+                ("甲", None, None),
+                ("乙", Some(0), None),
+                ("丙", None, Some("v")),
+                ("丁", Some(3), Some("n")),
+            ]
+        );
+        for bad in [
+            "-1",
+            "1.5",
+            "3x",
+            "18446744073709551616",
+            "bad n",
+            "3 n extra",
+        ] {
+            let err = parse_user_dict(&format!("甲\n\n乙 {bad}")).unwrap_err();
+            assert!(err.to_string().contains("line 3"));
+        }
+    }
 
     #[test]
     fn segmentation_dispatch_uses_separate_byte_thresholds() {
