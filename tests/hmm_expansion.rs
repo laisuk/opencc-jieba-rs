@@ -12,11 +12,20 @@ include!(concat!(env!("OUT_DIR"), "/hmm_data.rs"));
 #[test]
 fn inheritance_is_order_independent_and_nonrecursive() {
     let row = |value: &str| [value, "MIN_FLOAT", "MIN_FLOAT", "MIN_FLOAT"].map(String::from);
-    let model = BTreeMap::from([('甲', row("-1")), ('乙', row("-2")), ('丙', row("-1"))]);
+    let model = BTreeMap::from([
+        ('甲', row("-1")),
+        ('乙', row("-2")),
+        ('丙', row("-1")),
+        ('∶', row("-3")),
+        ('𠀀', row("-4")),
+    ]);
     let lines = [
         "甲 甲 乙 丁 戊 己 庚 辛壬 〇",
         "乙 己",
         "甲 己",
+        "丙 己",
+        "∶ 子",
+        "𠀀 癸",
         "丁 壬",
         "丙 庚",
     ];

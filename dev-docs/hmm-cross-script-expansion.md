@@ -15,7 +15,8 @@ have partial vectors. The model also contains ∶ outside this range. Coverage m
 at least one state is populated.
 
 The build script examines every single-scalar alternative in STCharacters, skipping
-identities, out-of-range children, missing sources and every existing child.
+identities, missing sources, existing children and mappings with either scalar
+outside U+4E00 through U+9FD5. This keeps every parent in the generated row index.
 It reads parents only from the original model. A child inherits all four slots (B, E, M, S), including missing states,
 without normalization. For example, 製
 shares 制's [-6.238088, -6.090364, -7.130572, -7.843552]. 複 retains only S.

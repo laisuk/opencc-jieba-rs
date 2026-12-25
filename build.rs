@@ -17,13 +17,17 @@ pub(crate) fn inherited_parents(
         let Some(key) = fields.next() else { continue };
         let mut chars = key.chars();
         let parent = chars.next().unwrap();
-        if chars.next().is_some() || !originals.contains_key(&parent) {
+        if chars.next().is_some() || !in_range(parent) || !originals.contains_key(&parent) {
             continue;
         }
         for word in fields {
             let mut chars = word.chars();
             let child = chars.next().unwrap();
-            if chars.next().is_some() || !in_range(child) || originals.contains_key(&child) {
+            if chars.next().is_some()
+                || child == parent
+                || !in_range(child)
+                || originals.contains_key(&child)
+            {
                 continue;
             }
             parents
