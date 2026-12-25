@@ -16,7 +16,6 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - Jieba user files accept `word` and `word tag` with automatic frequencies in load order.
   The CLI reports the failing `-U` path and dictionary error before segmentation input.
 
-
 - Added `opencc-jieba segment --show-offsets` for cut and search modes, emitting
   escaped token text and zero-based, end-exclusive Unicode scalar and UTF-8
   byte offsets as TSV in native token order after CLI input preprocessing.
@@ -44,6 +43,11 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   handling, output ownership, and repeated release.
 
 ### Changed
+
+- The published crate now ships a 1,136-byte HMM alias table in place of
+  `dicts/STCharacters.txt`. All 142 mappings and generated emission tables
+  remain identical. Maintainers can refresh the table with
+  `cargo run --locked -p dict-generate -- --hmm-aliases`.
 
 - Segmentation and POS wrappers now follow native Jieba boundaries in both serial
   and parallel execution. This intentionally changes segmentation at `OpenCC`

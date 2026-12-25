@@ -34,6 +34,7 @@ include = [
     "src/data/*.txt",
     # Vendored Jieba
     "src/jieba_rs/hmm.model",
+    "src/jieba_rs/hmm_aliases.data",
     "src/jieba_rs/data/*.zst",
     # Documentation
     "/Cargo.toml",
@@ -47,7 +48,6 @@ include = [
     "/JIEBA-LICENSE",
     "/THIRD_PARTY_NOTICES.md",
     "dicts/LICENSE",
-    "dicts/STCharacters.txt",
     "src/jieba_rs/VENDOR_NOTES.md",
     "src/zstd/NOTICE.md",
     "src/zstd/LICENSE-RUZSTD",

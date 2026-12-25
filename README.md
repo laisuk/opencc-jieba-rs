@@ -105,8 +105,8 @@ fn main() {
 ```
 
 With HMM enabled, Jieba can use the original Simplified Chinese emission probabilities
-for Traditional characters missing from the model. The build uses all eligible
-`dicts/STCharacters.txt` candidates and preserves partial model entries. See the
+for Traditional characters missing from the model. The crate ships a compact alias index
+derived from all eligible STCharacters alternatives. Partial model entries take precedence. See the
 [coverage audit and segmentation examples](dev-docs/hmm-cross-script-expansion.md).
 
 For joined segmentation, `cc.jieba_cut_and_join(text, hmm, delimiter)` produces the same
@@ -496,8 +496,8 @@ operations; calling `tokenize()` with one raises `RuntimeError` with an update
 diagnostic. Invalid modes and native failures raise `ValueError`.
 
 The Python CLI also supports `python -m opencc_jieba_rs segment --show-offsets`
-with `--mode cut` or `--mode search`. It emits the same five TSV columns
-(`word`, `start`, `end`, `byte_start`, `byte_end`) in native order. The
+with `--mode cut` or `--mode search`. It emits the same five TSV columns (`word`, `start`, `end`, `byte_start`,
+`byte_end`) in native order. The
 word field uses JSON string escaping without surrounding quotes; recover it
 with `json.loads('"' + field + '"')`. Explicit delimiters/separators and
 `full` or `tag` mode are incompatible. Empty input emits only the header.
@@ -561,6 +561,22 @@ automatically.
 The loader reads one Zstandard frame and ignores trailing input. Frames without a frame content size are supported;
 a declared size up to 64 MiB is only an allocation hint. Windows larger than 128 MiB, nonzero compression dictionary
 IDs, and leading skippable frames are rejected. Checksum bytes are consumed but their values are not verified.
+
+### Refresh the built-in HMM aliases (maintainers)
+
+From the repository root, regenerate the asset after changing either `dicts/STCharacters.txt`
+or `src/jieba_rs/hmm.model`. Commit the regenerated `src/jieba_rs/hmm_aliases.data` with
+the source update. The workspace test checks that the asset is current.
+
+```bash
+cargo run --locked -p dict-generate -- --hmm-aliases
+cargo test --locked -p dict-generate hmm_aliases
+cargo test --locked --test hmm_expansion
+```
+
+Generating the stock pack with
+`cargo run --locked -p dict-generate -- --format zstd --output src/dictionary_lib/dicts/dictionary.json.zst`
+also refreshes the aliases. Custom conversion packs do not change segmentation.
 
 ### Generate and load a custom conversion dictionary
 
@@ -801,7 +817,8 @@ modification, and other owners retain their original dictionary. An unshared tok
 This changes the instance's Jieba segmentation dictionary, not `OpenCC` conversion mappings.
 
 Use `load_user_dict()` for dictionary files, or `load_user_dict_entries()` for multiple in-memory `UserDictEntry` values
-with explicit frequencies for in-memory entries. `add_word()` is convenient for a single word and also supports automatic frequency selection.
+with explicit frequencies for in-memory entries. `add_word()` is convenient for a single word and also supports
+automatic frequency selection.
 The public `pub jieba: Arc<Jieba>` field remains available for advanced direct Jieba access.
 
 ### Add a word with Simplified/Traditional variants
@@ -953,7 +970,6 @@ Blank lines are ignored. A malformed entry rejects the whole file.
 写程序 3
 小程序 10000 n
 ```
-
 
 User dictionaries are loaded into the current tokenizer in order.  
 Conflict handling follows `jieba-rs` behavior.

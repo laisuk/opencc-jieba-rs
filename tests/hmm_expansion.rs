@@ -2,7 +2,7 @@
 #[path = "../build.rs"]
 mod generator;
 
-use generator::inherited_parents;
+use generator::validated_aliases;
 use opencc_jieba_rs::OpenCC;
 use std::collections::BTreeMap;
 
@@ -10,34 +10,31 @@ const MIN_FLOAT: f64 = -3.14e100;
 include!(concat!(env!("OUT_DIR"), "/hmm_data.rs"));
 
 #[test]
-fn inheritance_is_order_independent_and_nonrecursive() {
-    let row = |value: &str| [value, "MIN_FLOAT", "MIN_FLOAT", "MIN_FLOAT"].map(String::from);
-    let model = BTreeMap::from([
-        ('甲', row("-1")),
-        ('乙', row("-2")),
-        ('丙', row("-1")),
-        ('∶', row("-3")),
-        ('𠀀', row("-4")),
-    ]);
-    let lines = [
-        "甲 甲 乙 丁 戊 己 庚 辛壬 〇",
-        "乙 己",
-        "甲 己",
-        "丙 己",
-        "∶ 子",
-        "𠀀 癸",
-        "丁 壬",
-        "丙 庚",
-    ];
-    let expected = BTreeMap::from([('丁', '甲'), ('戊', '甲'), ('庚', '丙'.min('甲'))]);
-    assert_eq!(inherited_parents(&model, &lines.join("\n")), expected);
-    assert_eq!(
-        inherited_parents(
-            &model,
-            &lines.into_iter().rev().collect::<Vec<_>>().join("\n")
-        ),
-        expected
-    );
+fn invalid_aliases_are_rejected() {
+    let model = ['甲', '∶', '𠀀'].map(|key| (key, std::array::from_fn(|_| String::new())));
+    let model = BTreeMap::from(model);
+    for invalid in [
+        "",
+        "乙甲\n",
+        "乙\t甲",
+        "乙\t甲\r\n",
+        "\u{feff}乙\t甲\n",
+        "乙\t甲\t甲\n",
+        "乙丙\t甲\n",
+        "乙\t甲甲\n",
+        "乙\t甲\n乙\t甲\n",
+        "甲\t甲\n",
+        "〇\t甲\n",
+        "乙\t𠀀\n",
+        "乙\t丙\n",
+        "乙\t甲\n丙\t乙\n",
+        "乙\t甲\n丙\t甲\n",
+    ] {
+        assert!(
+            std::panic::catch_unwind(|| validated_aliases(&model, invalid)).is_err(),
+            "{invalid:?}"
+        );
+    }
 }
 
 #[test]
@@ -55,10 +52,7 @@ fn original_and_shared_rows_match_model_bits() {
                 prob.to_owned();
         }
     }
-    let dictionary = include_str!("../dicts/STCharacters.txt");
-    let aliases = inherited_parents(&model, dictionary);
-    let reversed = dictionary.lines().rev().collect::<Vec<_>>().join("\n");
-    assert_eq!(aliases, inherited_parents(&model, &reversed));
+    let aliases = validated_aliases(&model, include_str!("../src/jieba_rs/hmm_aliases.data"));
     let row = |c: char| EMIT_INDEX[(c as u32 - EMIT_MIN_CHAR) as usize];
     for c in ['逕', '瀋'] {
         assert_eq!(row(c), EMIT_NONE);

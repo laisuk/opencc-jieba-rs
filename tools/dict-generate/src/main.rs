@@ -1,3 +1,5 @@
+mod hmm_aliases;
+
 use clap::{Arg, Command};
 use opencc_jieba_rs::dictionary_build;
 use opencc_tool_common::parse_custom_dict_spec;
@@ -21,6 +23,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .global(true)
                 .action(clap::ArgAction::Version)
                 .help("Print version information")
+        )
+        .arg(
+            Arg::new("hmm-aliases")
+                .long("hmm-aliases")
+                .action(clap::ArgAction::SetTrue)
+                .conflicts_with_all(["custom-dict", "output", "format"])
+                .help("Regenerate only the repository HMM aliases from STCharacters and hmm.model"),
         )
         .after_help(
             "Examples:\n\
@@ -68,6 +77,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
              {BLUE}Exiting.{RESET}"
         );
         std::process::exit(2);
+    }
+
+    if matches.get_flag("hmm-aliases") {
+        hmm_aliases::regenerate()?;
+        return Ok(());
     }
 
     let dict_format = matches.get_one::<String>("format").map(String::as_str);
@@ -130,6 +144,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // Only the repository's stock pack refreshes the built-in segmentation asset.
+    let stock_pack = Path::new("src/dictionary_lib/dicts/dictionary.json.zst");
+    if custom_specs.is_empty()
+        && stock_pack.is_file()
+        && output_path.canonicalize()? == stock_pack.canonicalize()?
+    {
+        hmm_aliases::regenerate()?;
+    }
     Ok(())
 }
 

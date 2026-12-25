@@ -14,9 +14,9 @@ and 14,631 original keys (69.84%). Of these, 5,271 have four emissions and 9,360
 have partial vectors. The model also contains ∶ outside this range. Coverage means
 at least one state is populated.
 
-The build script examines every single-scalar alternative in STCharacters, skipping
-identities, missing sources, existing children and mappings with either scalar
-outside U+4E00 through U+9FD5. This keeps every parent in the generated row index.
+The maintainer tool in `tools/dict-generate/src/hmm_aliases.rs` examines every
+single-scalar alternative in STCharacters, skipping identities, missing sources,
+existing children and mappings with either scalar outside U+4E00 through U+9FD5.
 It reads parents only from the original model. A child inherits all four slots (B, E, M, S), including missing states,
 without normalization. For example, 製
 shares 制's [-6.238088, -6.090364, -7.130572, -7.843552]. 複 retains only S.
@@ -27,11 +27,28 @@ vectors use the lowest parent scalar. Different vectors permanently disqualify
 the child regardless of entry order. 逕 has 迳 and 径, and 瀋 has 渖 and 沈.
 The resulting 142 aliases raise coverage to 14,773 (70.52%), leaving 6,177 gaps.
 
+## Regenerating and shipping aliases
+
+Run `cargo run --locked -p dict-generate -- --hmm-aliases` from the repository
+root after changing STCharacters.txt or hmm.model. Generating the stock conversion
+pack at `src/dictionary_lib/dicts/dictionary.json.zst` without overrides also
+refreshes this asset. The maintainer tests regenerate from the two sources in
+memory, reverse dictionary order and compare both outputs to the checked-in bytes.
+The shared build helper parses the model for both the generator and the consumer.
+
+The published crate ships `src/jieba_rs/hmm_aliases.data` instead of the plaintext
+STCharacters dictionary. Each UTF-8 line is a child, a tab, a parent and LF.
+There is no BOM or header. Children must strictly increase by Unicode scalar.
+The crate build script watches the model and TSV, checks both scalar ranges,
+and requires each child to be absent and each parent present in the original
+model. This rules out recursive edges. No conversion pack is decoded at build
+time. The packaged regression tests use only the model, TSV and generated arrays.
+
 ## Phrase audits
 
 Each build reused one default OpenCC instance without user dictionaries. For
-each direction, evaluate each key in isolation with jieba_cut and the internal
-phrases_cut_convert using the corresponding phrase and character dictionaries.
+each direction, evaluate each key in isolation with `jieba_cut` and the internal
+`phrases_cut_convert` using the corresponding phrase and character dictionaries.
 The isolated harness checked HMM-on outputs against public s2t or t2s.
 Only STCharacters supplied mappings for expansion.
 

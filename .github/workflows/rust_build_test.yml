@@ -2,10 +2,10 @@ name: Build and Test
 
 on:
   push:
-    branches: [master]
+    branches: [ master ]
 
   pull_request:
-    branches: [master]
+    branches: [ master ]
 
   workflow_dispatch:
 
@@ -34,9 +34,10 @@ jobs:
           cargo package --locked -p opencc-jieba-rs
           package_name=$(cargo read-manifest --manifest-path Cargo.toml | python3 -c 'import json, sys; p = json.load(sys.stdin); print(p["name"] + "-" + p["version"])')
           package_dir="target/package/$package_name"
-          for required in JIEBA-LICENSE THIRD_PARTY_NOTICES.md dicts/LICENSE src/zstd/LICENSE-RUZSTD src/rustc_hash/LICENSE-MIT src/rustc_hash/LICENSE-APACHE src/jieba_rs/VENDOR_NOTES.md src/jieba_rs/hmm.model src/jieba_rs/data/idf.txt.zst src/jieba_rs/data/posseg.txt.zst src/dictionary_lib/dicts/dictionary.json.zst src/dictionary_lib/dicts/dict_hans_hant.txt.zst; do
+          for required in JIEBA-LICENSE THIRD_PARTY_NOTICES.md dicts/LICENSE src/zstd/LICENSE-RUZSTD src/rustc_hash/LICENSE-MIT src/rustc_hash/LICENSE-APACHE src/jieba_rs/VENDOR_NOTES.md src/jieba_rs/hmm.model src/jieba_rs/hmm_aliases.data src/jieba_rs/data/idf.txt.zst src/jieba_rs/data/posseg.txt.zst src/dictionary_lib/dicts/dictionary.json.zst src/dictionary_lib/dicts/dict_hans_hant.txt.zst; do
             test -s "$package_dir/$required"
           done
+          test ! -e "$package_dir/dicts/STCharacters.txt"
           for features in --all-features --no-default-features; do
             cargo test --locked "$features" --manifest-path "$package_dir/Cargo.toml"
             cargo doc --locked "$features" --no-deps --manifest-path "$package_dir/Cargo.toml"

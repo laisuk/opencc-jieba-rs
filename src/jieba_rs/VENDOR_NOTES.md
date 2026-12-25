@@ -2,10 +2,15 @@
 
 ## Local emission index expansion
 
-The crate build script uses the root `dicts/STCharacters.txt` to alias missing
-characters to original emission rows. Keep the vendored model intact when refreshing
-Jieba. Recheck coverage, conflicts and table sizes with `cargo test --test hmm_expansion`
-and repeat the [phrase audit](../../dev-docs/hmm-cross-script-expansion.md) after model or dictionary changes.
+The maintainer tool derives `hmm_aliases.data` from the original `hmm.model` and
+`dicts/STCharacters.txt`. Keep the vendored model intact. After either input changes,
+run `cargo run --locked -p dict-generate -- --hmm-aliases` from the repository root.
+The generator's freshness test checks the exact bytes in both dictionary orders.
+
+The published crate includes the model and the sorted UTF-8 TSV. Its build script
+validates those pairs and assigns shared row IDs without loading a conversion pack.
+Recheck coverage, conflicts and table sizes with `cargo test --test hmm_expansion`
+and repeat the [phrase audit](../../dev-docs/hmm-cross-script-expansion.md) for changed tables.
 
 ## Origin and confidence
 
@@ -390,10 +395,10 @@ instance with generated UTF-8 user entries. Timings are medians of three
 interleaved runs of seven batches. Requested bytes include reallocations.
 The input staging buffers are dropped at the end of each load.
 
-| Entries | Baseline → atomic load | Allocation calls | Requested bytes |
-|--------:|-----------------------:|-----------------:|----------------:|
-| 16      | 2.60 → 2.85 µs        | 12 → 21          | 904 → 2,654 |
-| 10,000  | 1.85 → 1.93 ms        | 36 → 64          | 1,278,088 → 2,916,318 |
+| Entries | Baseline → atomic load | Allocation calls |       Requested bytes |
+|--------:|-----------------------:|-----------------:|----------------------:|
+|      16 |         2.60 → 2.85 µs |          12 → 21 |           904 → 2,654 |
+|  10,000 |         1.85 → 1.93 ms |          36 → 64 | 1,278,088 → 2,916,318 |
 
 The Windows x64 release `jieba_baseline --review` comparison took one
 seven-batch median per build and workload. All seven exhaustive fixtures had
@@ -402,13 +407,13 @@ identical allocation counts and requested bytes. The novel used the local
 
 | `cut_all` fixture | Baseline → backport | Time change |
 |-------------------|--------------------:|------------:|
-| Simplified novel  | 60.55 → 63.70 ms    | +5.2% |
-| Traditional      | 313.85 → 322.32 µs  | +2.7% |
-| Mixed            | 126.74 → 115.20 µs  | −9.1% |
-| OOV              | 34.81 → 41.23 µs    | +18.4% |
-| Uninterrupted    | 85.76 → 96.91 µs    | +13.0% |
-| ASCII connectors | 28.64 → 28.68 µs    | +0.1% |
-| Short Simplified | 0.61 → 0.66 µs      | +8.2% |
+| Simplified novel  |    60.55 → 63.70 ms |       +5.2% |
+| Traditional       |  313.85 → 322.32 µs |       +2.7% |
+| Mixed             |  126.74 → 115.20 µs |       −9.1% |
+| OOV               |    34.81 → 41.23 µs |      +18.4% |
+| Uninterrupted     |    85.76 → 96.91 µs |      +13.0% |
+| ASCII connectors  |    28.64 → 28.68 µs |       +0.1% |
+| Short Simplified  |      0.61 → 0.66 µs |       +8.2% |
 
 Median changes across ordinary cut, search, wrapper cut and conversion rows
 were within 1.3%, with wider individual timing differences. Allocation
@@ -416,8 +421,8 @@ counts and bytes matched outside eight four-worker wrapper cut rows, where
 requests varied in both directions. The single before/after run provides a
 spot check of performance and allocation behavior.
 
-Rust 1.75.0 validation, including doctests, passed with default features
-(300 passed, 4 ignored), no default features (264 passed, 4 ignored), and
+Rust 1.75.0 validation, including doctests, passed with default features (300 passed, 4 ignored), no default features
+(264 passed, 4 ignored), and
 all workspace features (418 passed, 5 ignored).
 
 ### Exhaustive cut performance follow-up
@@ -439,15 +444,15 @@ was faster than the initial #182 implementation in 74 of 77 paired batches.
 Warmed allocation counts and requested bytes matched all three
 implementations on every fixture.
 
-| Fixture | Pre-#182 → corrected tokens | Pre-#182 µs | Initial #182 µs | Optimized µs | vs. initial #182 |
-|---|---:|---:|---:|---:|---:|
-| Novel | 1,456,150 → 1,456,178 | 62,813.80 | 67,507.10 | 64,399.90 | −4.6% |
-| Traditional | 19,200 → 19,200 | 363.57 | 383.67 | 360.75 | −6.0% |
-| Mixed | 13,312 → 13,568 | 115.14 | 124.24 | 113.99 | −8.3% |
-| OOV | 4,608 → 5,376 | 33.20 | 42.99 | 37.64 | −12.4% |
-| Uninterrupted | 12,288 → 12,288 | 87.21 | 107.22 | 91.14 | −15.0% |
-| ASCII connectors | 4,096 → 4,096 | 28.18 | 29.40 | 28.12 | −4.3% |
-| Short Simplified | 75 → 75 | 0.631 | 0.715 | 0.629 | −11.9% |
+| Fixture          | Pre-#182 → corrected tokens | Pre-#182 µs | Initial #182 µs | Optimized µs | vs. initial #182 |
+|------------------|----------------------------:|------------:|----------------:|-------------:|-----------------:|
+| Novel            |       1,456,150 → 1,456,178 |   62,813.80 |       67,507.10 |    64,399.90 |            −4.6% |
+| Traditional      |             19,200 → 19,200 |      363.57 |          383.67 |       360.75 |            −6.0% |
+| Mixed            |             13,312 → 13,568 |      115.14 |          124.24 |       113.99 |            −8.3% |
+| OOV              |               4,608 → 5,376 |       33.20 |           42.99 |        37.64 |           −12.4% |
+| Uninterrupted    |             12,288 → 12,288 |       87.21 |          107.22 |        91.14 |           −15.0% |
+| ASCII connectors |               4,096 → 4,096 |       28.18 |           29.40 |        28.12 |            −4.3% |
+| Short Simplified |                     75 → 75 |       0.631 |           0.715 |        0.629 |           −11.9% |
 
 The ASCII connector fixture bypasses the CJK loop and serves as a timing
 control. Absolute timings varied between runs, particularly for the
@@ -517,7 +522,7 @@ parent user-dictionary APIs add their own validation and transactional handling.
 confused with the tokenizer lexicon.
 
 `data/idf.txt.zst` and `data/posseg.txt.zst` are embedded with `include_bytes!`
-and decoded lazily using `OnceLock`. The root `build.rs` reads `hmm.model` and
+and decoded lazily using `OnceLock`. The root `build.rs` reads `hmm.model` and `hmm_aliases.data` and
 generates `OUT_DIR/hmm_data.rs`, included by `hmm.rs`; its emission index is
 restricted to the segmenter's configured Han range. Update generator and consumer
 together. Do not silently replace any of these linguistic assets during a code
