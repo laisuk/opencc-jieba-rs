@@ -8,7 +8,8 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, BufWriter, IsTerminal, Read, Write};
+mod output;
+use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -357,7 +358,7 @@ fn handle_convert(matches: &ArgMatches) -> Result<(), Box<dyn std::error::Error>
     )?;
     let output_str = text_converter.convert(&input_str);
 
-    let (is_console_output, mut output) = open_output(output_file)?;
+    let is_console_output = output_file.is_none();
 
     let final_output = if is_console_output && !output_str.ends_with('\n') {
         format!("{output_str}\n")
@@ -365,8 +366,9 @@ fn handle_convert(matches: &ArgMatches) -> Result<(), Box<dyn std::error::Error>
         output_str
     };
 
-    encode_and_write_output(&final_output, out_enc, &mut *output)?;
-    output.flush()?;
+    output::write_output(output_file.map(Path::new), |writer| {
+        encode_and_write_output(&final_output, out_enc, writer)
+    })?;
 
     Ok(())
 }
@@ -546,11 +548,9 @@ fn handle_office(matches: &ArgMatches) -> Result<(), Box<dyn std::error::Error>>
             eprintln!("{}\n📁  Output saved to: {}", result.message, final_output);
         }
         Ok(result) => {
-            eprintln!("❌  Office document conversion failed: {}", result.message);
+            return Err(format!("Office document conversion failed: {}", result.message).into());
         }
-        Err(e) => {
-            eprintln!("❌  Error: {}", e);
-        }
+        Err(e) => return Err(e.into()),
     }
 
     Ok(())
@@ -660,7 +660,7 @@ fn handle_segment(matches: &ArgMatches) -> Result<(), Box<dyn std::error::Error>
         }
     };
 
-    let (is_console_output, mut output) = open_output(output_file)?;
+    let is_console_output = output_file.is_none();
 
     let final_output = if is_console_output && !output_str.ends_with('\n') {
         format!("{output_str}\n")
@@ -668,8 +668,9 @@ fn handle_segment(matches: &ArgMatches) -> Result<(), Box<dyn std::error::Error>
         output_str
     };
 
-    encode_and_write_output(&final_output, out_enc, &mut *output)?;
-    output.flush()?;
+    output::write_output(output_file.map(Path::new), |writer| {
+        encode_and_write_output(&final_output, out_enc, writer)
+    })?;
 
     Ok(())
 }
@@ -717,20 +718,6 @@ fn decode_input(buffer: &[u8], enc: &str) -> io::Result<String> {
     let mut decoded = String::new();
     reader.read_to_string(&mut decoded)?;
     Ok(decoded)
-}
-
-fn open_output(output_file: Option<&String>) -> io::Result<(bool, Box<dyn Write>)> {
-    let is_console_output = output_file.is_none();
-
-    let output: Box<dyn Write> = match output_file {
-        Some(file_name) => {
-            validate_output_path(file_name)?;
-            Box::new(BufWriter::new(File::create(file_name)?))
-        }
-        None => Box::new(BufWriter::new(io::stdout().lock())),
-    };
-
-    Ok((is_console_output, output))
 }
 
 fn encode_and_write_output(output_str: &str, enc: &str, output: &mut dyn Write) -> io::Result<()> {
@@ -935,7 +922,9 @@ fn validate_distinct_input_output<I: AsRef<Path>, O: AsRef<Path>>(
     let input_path = input.as_ref();
     let output_path = output.as_ref();
 
-    if input_path == output_path {
+    if input_path == output_path
+        || (output_path.try_exists()? && same_file::is_same_file(input_path, output_path)?)
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
@@ -944,24 +933,6 @@ fn validate_distinct_input_output<I: AsRef<Path>, O: AsRef<Path>>(
             ),
         ));
     }
-
-    if output_path.exists() {
-        if let (Ok(input), Ok(output)) = (
-            std::fs::canonicalize(input_path),
-            std::fs::canonicalize(output_path),
-        ) {
-            if output == input {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!(
-                        "Input and output refer to the same file: {}",
-                        output_path.display()
-                    ),
-                ));
-            }
-        }
-    }
-
     Ok(())
 }
 

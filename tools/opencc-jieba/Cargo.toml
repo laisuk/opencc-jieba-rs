@@ -7,6 +7,7 @@ edition = "2021"
 revision = 0
 
 [dependencies]
+same-file = "1.0.6"
 opencc-jieba-rs = { path = "../.." }
 opencc-tool-common = { path = "../opencc-tool-common" }
 clap = "4.5"

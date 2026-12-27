@@ -61,6 +61,11 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `opencc-jieba` now replaces text files only after writing and flushing succeed.
+  This covers conversion and segmentation, including offsets and tagging.
+  A failed write or rename preserves the existing file. The CLI also rejects hard links
+  that point to the input file.
+- Office conversion failures now return a nonzero exit status.
 - Excluded zero-frequency Jieba entries from route scoring while preserving
   dictionary membership. Positions without an eligible match still fall back
   to a single character at frequency 1.
