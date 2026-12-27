@@ -51,9 +51,18 @@ pub(crate) fn inherited_parents(
         .collect()
 }
 
+// STCharacters format (parent then child). Supported by 12 STPhrases
+// entries and 82 occurrences in the 56-books parallel corpus.
+const SUPPLEMENTAL: &str = "径 逕";
+
 fn render(model: &str, dictionary: &str) -> String {
+    let originals = model::emissions(model);
+    let mut aliases = inherited_parents(&originals, dictionary);
+    for (child, parent) in inherited_parents(&originals, SUPPLEMENTAL) {
+        assert!(aliases.insert(child, parent).is_none(), "duplicate alias {child}");
+    }
     let mut data = String::new();
-    for (child, parent) in inherited_parents(&model::emissions(model), dictionary) {
+    for (child, parent) in aliases {
         writeln!(data, "{child}\t{parent}").unwrap();
     }
     data

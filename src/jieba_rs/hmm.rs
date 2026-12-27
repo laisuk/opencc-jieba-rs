@@ -569,6 +569,22 @@ mod tests {
     }
 
     #[test]
+    fn supplemental_alias_segmentation() {
+        for (sentence, expected) in [
+            ("逕自", vec!["逕自"]),
+            ("径自", vec!["径自"]),
+            ("大相逕庭", vec!["大相", "逕庭"]),
+            ("大相径庭", vec!["大相", "径庭"]),
+            ("一逕", vec!["一逕"]),
+            ("一径", vec!["一径"]),
+        ] {
+            let mut words = Vec::new();
+            cut(sentence, &mut words);
+            assert_eq!(words, expected);
+        }
+    }
+
+    #[test]
     fn test_hmm_cut() {
         let sentence = "小明硕士毕业于中国科学院计算所";
         let mut words = Vec::with_capacity(sentence.chars().count() / 2);

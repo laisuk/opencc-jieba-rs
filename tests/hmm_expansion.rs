@@ -54,9 +54,10 @@ fn original_and_shared_rows_match_model_bits() {
     }
     let aliases = validated_aliases(&model, include_str!("../src/jieba_rs/hmm_aliases.data"));
     let row = |c: char| EMIT_INDEX[(c as u32 - EMIT_MIN_CHAR) as usize];
-    for c in ['逕', '瀋'] {
-        assert_eq!(row(c), EMIT_NONE);
-    }
+    assert_eq!(row('瀋'), EMIT_NONE);
+    assert_eq!(aliases[&'逕'], '径');
+    assert_ne!(row('径'), EMIT_NONE);
+    assert_eq!(row('逕'), row('径'));
     let mut count = 0;
     for (&c, probs) in &model {
         if !(HMM_HAN_MIN..=HMM_HAN_MAX).contains(&c) {
@@ -78,7 +79,7 @@ fn original_and_shared_rows_match_model_bits() {
         assert!(!model.contains_key(&child));
         assert_eq!(row(child), row(parent), "{child}");
     }
-    assert_eq!(aliases.len(), 142);
+    assert_eq!(aliases.len(), 143);
     assert_eq!(
         EMIT_INDEX.iter().filter(|&&i| i != EMIT_NONE).count(),
         count + aliases.len()
