@@ -24,7 +24,7 @@ static TOFU_DATA: &[u8] = include_bytes!("data/CharactersTofu.txt");
 ///
 /// DeTofu levels are threshold-based: the selected level is the earliest
 /// extension block to replace, and all supported later extension blocks are
-/// replaced too.
+/// eligible too. Only characters with a matching entry change.
 ///
 /// - [`DetofuLevel::ExtB`] means ExtB+ and replaces all supported non-BMP
 ///   mappings: ExtB, ExtC, ExtD, ExtE, ExtF, ExtG, ExtH, and ExtI.
@@ -32,7 +32,7 @@ static TOFU_DATA: &[u8] = include_bytes!("data/CharactersTofu.txt");
 /// - [`DetofuLevel::ExtD`] means ExtD+ and replaces ExtD through ExtI.
 /// - [`DetofuLevel::ExtE`] means ExtE+ and replaces ExtE through ExtI.
 ///
-/// The CLI alias `all` maps to [`DetofuLevel::ExtB`], so `ExtB` is the
+/// The [`DetofuLevel::parse`] alias `all` maps to [`DetofuLevel::ExtB`], so `ExtB` is the
 /// broadest built-in fallback level.
 ///
 /// # Since
@@ -253,13 +253,15 @@ impl DetofuMap {
     /// as `ExtB`, and hyphenated forms such as `ext-b`. Parsing is ASCII
     /// case-insensitive.
     ///
-    /// Blank lines and lines beginning with `#` are ignored. Malformed entries,
-    /// missing fields, or unsupported extension values return
+    /// Blank lines and lines beginning with `#` after trimming are ignored.
+    /// The first scalar of each trimmed character field is used. Fields after
+    /// the third are ignored. Missing characters, missing fields or unsupported
+    /// extension values return
     /// [`std::io::ErrorKind::InvalidData`] with the source line number.
     ///
     /// File entries below this map's threshold are ignored. Eligible entries
     /// are stored only in this map's custom overlay and take precedence over
-    /// the shared built-in table.
+    /// the shared built-in table. The last eligible entry for each source wins.
     ///
     /// # Since
     /// v0.8.1
@@ -283,8 +285,8 @@ impl DetofuMap {
     /// file entries, direct pairs have no extension metadata and are therefore
     /// always active, regardless of this map's [`DetofuLevel`].
     ///
-    /// Only the supplied pairs are stored in this `DetofuMap`; the built-in
-    /// table remains immutable and shared.
+    /// Pairs update the overlay in order. The last mapping for each source wins.
+    /// Each input scalar is replaced at most once.
     ///
     /// # Examples
     ///
@@ -321,7 +323,7 @@ impl DetofuMap {
     /// built-in table is consulted and this map's [`DetofuLevel`] threshold is
     /// applied. Characters without an eligible mapping are copied unchanged.
     ///
-    /// This method appends to `output`; it does not clear existing contents.
+    /// Existing text in `output` is preserved. The buffer can grow if needed.
     /// Call [`String::clear`] first when reusing a buffer for an independent
     /// result.
     ///

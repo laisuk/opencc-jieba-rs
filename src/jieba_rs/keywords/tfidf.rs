@@ -150,8 +150,7 @@ impl IdfData {
 ///
 /// Requires the parent crate's `keywords` feature.
 impl Default for TfIdf {
-    /// Creates TfIdf with DEFAULT_STOP_WORDS, the default TfIdf dictionary,
-    /// 2 Unicode Scalar Value minimum for keywords, and no hmm in segmentation.
+    /// Uses bundled IDF, built-in stop words, a two-scalar minimum and HMM disabled.
     fn default() -> Self {
         TfIdf {
             data: Cow::Borrowed(default_idf()),
@@ -161,10 +160,9 @@ impl Default for TfIdf {
 }
 
 impl KeywordExtract for TfIdf {
-    /// Uses TF-IDF algorithm to extract the `top_k` keywords from `sentence`.
+    /// Returns at most `top_k` TF-IDF keywords from `sentence`.
     ///
-    /// If `allowed_pos` is not empty, then only terms matching those parts if
-    /// speech are considered.
+    /// A nonempty `allowed_pos` limits candidates to those POS tags.
     fn extract_keywords(
         &self,
         jieba: &Jieba,

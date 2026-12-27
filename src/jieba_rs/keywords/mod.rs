@@ -32,7 +32,8 @@ fn stop_words_lookup(stop_words: &BTreeSet<String>) -> FxHashSet<String> {
     lookup
 }
 
-/// One weighted keyword returned by the `OpenCC::keyword_weight_*` APIs.
+/// A ranked result from [`OpenCC::keyword_weight_textrank`](crate::OpenCC::keyword_weight_textrank)
+/// or [`OpenCC::keyword_weight_tfidf`](crate::OpenCC::keyword_weight_tfidf), including their POS-filtered variants.
 ///
 /// Available with the default-enabled `keywords` feature. Weights are specific
 /// to the selected algorithm and input; they are not probabilities.
@@ -40,9 +41,9 @@ fn stop_words_lookup(stop_words: &BTreeSet<String>) -> FxHashSet<String> {
 pub struct Keyword {
     /// Extracted token text.
     pub keyword: String,
-    /// TF-IDF or TextRank score.
+    /// TF-IDF or TextRank score. Compare scores within one extraction only.
     pub weight: f64,
-    /// Part-of-speech tag assigned during extraction.
+    /// Jieba POS tag even when filtering is disabled. An untagged entry can yield an empty string.
     pub tag: String,
 }
 
@@ -77,7 +78,7 @@ impl KeywordExtractConfig {
         &self.stop_words
     }
 
-    /// Returns whether HMM is used during segmentation in `extract_tags`.
+    /// Reports whether the extractor enables HMM segmentation.
     pub fn use_hmm(&self) -> bool {
         self.use_hmm
     }

@@ -328,20 +328,20 @@ impl<'t> SplitState<'t> {
 /// Segmentation mode for [`Jieba::tokenize`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenizeMode {
-    /// Default mode
+    /// Accurate segmentation using [`Jieba::cut`].
     Default,
-    /// Search mode
+    /// Search mode can emit overlapping subwords before the original token.
     Search,
 }
 
-/// A Token
+/// Borrowed token with zero-based, end-exclusive scalar and UTF-8 byte ranges.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Token<'a> {
     /// Word of the token
     pub word: &'a str,
-    /// Unicode start position of the token
+    /// Starting Unicode scalar index of the token
     pub start: usize,
-    /// Unicode end position of the token
+    /// Exclusive Unicode scalar end index of the token
     pub end: usize,
     /// Byte start position of the token in the original input
     pub byte_start: usize,
@@ -349,16 +349,16 @@ pub struct Token<'a> {
     pub byte_end: usize,
 }
 
-/// A tagged word
+/// Tagged token with zero-based, end-exclusive scalar and UTF-8 byte ranges.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Tag<'a> {
     /// Word
     pub word: &'a str,
-    /// Word tag
+    /// Dictionary POS tag (possibly empty) or a guess for an unknown word.
     pub tag: &'a str,
-    /// Unicode start position of the word in the original input
+    /// Starting Unicode scalar index of the word in the original input
     pub start: usize,
-    /// Unicode end position of the word in the original input
+    /// Exclusive Unicode scalar end index of the word in the original input
     pub end: usize,
     /// Byte start position of the word in the original input
     pub byte_start: usize,
@@ -406,7 +406,7 @@ impl Default for Jieba {
 }
 
 impl Jieba {
-    /// Create a new instance with empty dict
+    /// Creates a tokenizer with an empty dictionary and the built-in HMM.
     pub fn empty() -> Self {
         Jieba {
             records: Vec::new(),
@@ -420,14 +420,17 @@ impl Jieba {
         }
     }
 
-    /// Create an empty tokenizer; dictionary loading is controlled by the parent.
     // pub fn new() -> Self { Self::empty() }
     /// Creates a Jieba instance using `OpenCC`'s embedded Chinese dictionary.
     ///
-    /// The dictionary is shared with the parent `OpenCC` implementation.
+    /// Uses the same embedded data as [`crate::OpenCC::new`] to build an independent tokenizer.
     /// No separate `jieba.dict` is embedded.
     ///
-    /// Requires the `default-dict` feature.
+    /// Available in every feature configuration.
+    ///
+    /// # Panics
+    ///
+    /// Panics if decoding or loading the embedded dictionary fails.
     pub fn new() -> Self {
         let bytes = crate::zstd::decompress(crate::opencc::DICT_HANS_HANT_ZSTD)
             .expect("failed to decompress embedded OpenCC dictionary");
@@ -438,7 +441,7 @@ impl Jieba {
             .expect("failed to initialize Jieba with embedded OpenCC dictionary")
     }
 
-    /// Create a new instance with dict
+    /// Creates a tokenizer from `dict` using the format and errors of [`Self::load_dict`].
     pub fn with_dict<R: BufRead>(dict: &mut R) -> Result<Self, Error> {
         let mut instance = Self::empty();
         // A failed constructor drops its private instance, so it can stream
@@ -450,26 +453,19 @@ impl Jieba {
         Ok(instance)
     }
 
-    /// Set a custom HMM model for segmentation.
+    /// Sets a custom [`HmmModel`] for segmentation.
     ///
     /// When set, the custom model is used instead of the compile-time embedded model
     /// for HMM-based segmentation of out-of-vocabulary words.
     ///
-    /// The model can be trained using `scripts/train_hmm.py`.
+    /// This setting affects segmentation. POS guesses use a separate model.
     pub fn set_hmm_model(&mut self, model: HmmModel) {
         self.hmm_model = Some(model);
     }
 
-    /// Clears all data
+    /// Clears dictionary entries and tags, retaining the configured HMM model.
     ///
-    /// This method performs the following actions:
-    /// 1. Clears the `records` list, removing all entries.
-    /// 2. Resets the dictionary trie to an empty one.
-    /// 3. Sets `total` to 0, resetting the count.
-    ///
-    /// # Arguments
-    ///
-    /// * `&mut self` - Mutable reference to the current instance.
+    /// The trie and total frequency reset to their empty state.
     pub fn clear(&mut self) {
         self.records.clear();
         self.log_freqs.clear();
@@ -480,11 +476,12 @@ impl Jieba {
         self.update_log_total();
     }
 
-    /// Add word to dict, return `freq`
+    /// Registers a new word or updates an existing frequency, returning the frequency used.
+    /// An empty word returns zero. An existing word retains its tag.
     ///
-    /// `freq`: if `None`, will be given by [suggest_freq](#method.suggest_freq)
+    /// An omitted `freq` uses [`Self::suggest_freq`].
     ///
-    /// `tag`: if `None`, will be given `""`
+    /// `tag` defaults to `""` for new words.
     pub fn add_word(&mut self, word: &str, freq: Option<usize>, tag: Option<&str>) -> usize {
         if word.is_empty() {
             return 0;
@@ -556,7 +553,7 @@ impl Jieba {
         self.update_log_total();
     }
 
-    /// Checks if a word exists in the dictionary.
+    /// Checks for an exact dictionary entry, including zero-frequency entries.
     ///
     /// # Arguments
     ///
@@ -572,7 +569,9 @@ impl Jieba {
     /// Loads a dictionary by adding entries to the existing dictionary rather than resetting it.
     ///
     /// This function reads from a `BufRead` source, parsing each line as a dictionary entry. Each entry
-    /// is expected to contain a word, its frequency, and optionally a tag.
+    /// uses whitespace-separated `word [freq] [tag]` fields. Missing frequencies
+    /// default to zero and missing tags to the empty string. Extra fields are
+    /// ignored. Duplicate words update only the frequency. Blank lines are skipped.
     /// A read or parse error leaves the dictionary unchanged.
     ///
     /// # Type Parameters
@@ -592,7 +591,7 @@ impl Jieba {
     ///
     /// This function will return an error if:
     /// * There is an issue reading from the provided `BufRead` source.
-    /// * A line in the dictionary file contains invalid frequency data (not a valid integer).
+    /// * The second field fails to parse as `usize`.
     pub fn load_dict<R: BufRead>(&mut self, dict: &mut R) -> Result<(), Error> {
         // Store pending words and tags together to avoid allocating per entry.
         let mut text = String::new();
@@ -647,7 +646,7 @@ impl Jieba {
         }
     }
 
-    /// Suggest word frequency to force the characters in a word to be joined or split.
+    /// Estimates a frequency for `segment` from its segmentation with HMM disabled.
     pub fn suggest_freq(&self, segment: &str) -> usize {
         let logtotal = self.log_total;
         let logfreq = self.cut(segment, false).iter().fold(0f64, |freq, token| {
@@ -1029,9 +1028,10 @@ impl Jieba {
         });
     }
 
-    /// Cut the input text
+    /// Segments `sentence` into ordered borrowed tokens using dictionary frequencies.
+    /// `hmm` enables model-based splitting of eligible unknown runs.
     ///
-    /// ## Params
+    /// # Arguments
     ///
     /// `sentence`: input text
     ///
@@ -1042,9 +1042,10 @@ impl Jieba {
         tokens
     }
 
-    /// Return all dictionary matches and individual CJK scalars outside their coverage.
+    /// Emits overlapping CJK dictionary matches and individual uncovered CJK scalars.
+    /// Other runs use full-mode grouping, with HMM disabled.
     ///
-    /// ## Params
+    /// # Arguments
     ///
     /// `sentence`: input text
     pub fn cut_all<'a>(&self, sentence: &'a str) -> Vec<Token<'a>> {
@@ -1097,9 +1098,9 @@ impl Jieba {
         tokens
     }
 
-    /// Cut the input text in search mode
+    /// Extends [`Self::cut`] with overlapping dictionary subwords and identifier parts.
     ///
-    /// ## Params
+    /// # Arguments
     ///
     /// `sentence`: input text
     ///
@@ -1184,9 +1185,9 @@ impl Jieba {
         new_words
     }
 
-    /// Tokenize
+    /// Returns borrowed [`Token`] records for [`Self::cut`] or [`Self::cut_for_search`].
     ///
-    /// ## Params
+    /// # Arguments
     ///
     /// `sentence`: input text
     ///
@@ -1200,9 +1201,11 @@ impl Jieba {
         }
     }
 
-    /// Tag the input text
+    /// Returns [`Tag`] records with words borrowed from `sentence` and labels
+    /// borrowed from the tokenizer or static fallback strings.
+    /// `hmm` controls segmentation. Unknown words receive guessed tags.
     ///
-    /// ## Params
+    /// # Arguments
     ///
     /// `sentence`: input text
     ///

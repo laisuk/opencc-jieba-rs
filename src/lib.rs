@@ -6,15 +6,15 @@
 //!
 //! ## Features
 //!
-//! - Simplified ↔ Traditional Chinese conversion (including Taiwan, Hong Kong, Japanese variants)
+//! - Simplified ↔ Traditional Chinese conversion, regional variants and Japanese Shinjitai mappings
 //! - Multi-pass dictionary-based phrase replacement
 //! - Fast and accurate word segmentation using Jieba
 //! - Jieba user dictionary loading with [`OpenCC::load_user_dict`], [`OpenCC::load_user_dict_entries`],
 //!   [`OpenCC::try_new_with_user_dict_path`], and [`OpenCC::new_with_user_dict`]
 //! - Post-load custom OpenCC conversion dictionaries with per-slot
-//!   `append` and `override` semantics
-//! - Keyword extraction using TF-IDF or TextRank
-//! - Optional punctuation conversion (e.g., 「」 ↔ “”)
+//!   [`CustomDictMode::Append`] and [`CustomDictMode::Override`] semantics
+//! - TF-IDF and TextRank extraction with the default-enabled `keywords` feature
+//! - Optional quote conversion (e.g., 「」 ↔ “”)
 //! - Optional Unicode compatibility normalization through [`OpenCC`]
 //! - Optional rare-character display fallbacks with [`OpenCC::detofu`] and [`DetofuMap`]
 //!
@@ -41,7 +41,7 @@
 //!
 //! - **OpenCC dictionaries** (character / phrase mappings)
 //! - **Jieba segmentation** for phrase-level matching
-//! - Optional **punctuation conversion**
+//! - Optional **quote conversion** after dictionary lookup
 //!
 //! The high-level text conversion methods take `&self` and `&str` input and
 //! return an owned `String`.
@@ -83,6 +83,10 @@
 //! [`OpenCC::convert`] or [`OpenCC::convert_with_config`]. Character-level
 //! conversion helpers are internal implementation details.
 //!
+//! Each [`OpenCC`] round segments again. Within one round, dictionary order
+//! breaks ties for the same key. A replacement goes directly into that round’s
+//! output. Regional modes ending in `p` add vocabulary choices to spelling variants.
+//!
 //! ## Taiwan Traditional (Tw)
 //!
 //! | Direction      | Method             | Description                                               |
@@ -92,6 +96,10 @@
 //! | Tw → T         | [`OpenCC::tw2t`]   | Taiwan variants → Standard Traditional.                  |
 //! | Tw → T (phr.)  | [`OpenCC::tw2tp`]  | Tw→T with additional reverse phrase normalization.       |
 //!
+//! - [`OpenCC::s2tw`] and [`OpenCC::s2twp`] convert to Traditional first,
+//!   then use the corresponding Taiwan dictionaries together in round two.
+//! - [`OpenCC::tw2s`] normalizes reverse variants before simplification.
+//!   [`OpenCC::tw2sp`] adds a separate reverse vocabulary round between them.
 //! - `t2tw` uses `tw_variants_phrases` + `tw_variants` for Taiwan-specific forms.
 //! - `t2twp` uses one ordered pass: `tw_phrases`, `tw_variants_phrases`, then
 //!   `tw_variants`. The first matching dictionary wins.
@@ -110,41 +118,44 @@
 //! | S → HKP        | [`OpenCC::s2hkp`]   | Simplified → Hong Kong with phrase preferences.     |
 //! | HKP → S        | [`OpenCC::hk2sp`]   | Hong Kong phrases → Simplified.                     |
 //!
-//! - `t2hk` applies `hk_variants_phrases` + `hk_variants` (HK-specific variants and preferences).
+//! - `t2hk` applies `hk_variants_phrases` + `hk_variants` (contextual and character variants).
 //! - `hk2t` uses `hk_variants_rev_phrases` + `hk_variants_rev` to normalize
 //!   back to standard Traditional.
 //! - `t2hkp` and `hk2tp` add `hk_phrases` or `hk_phrases_rev` in the same
 //!   single ordered pass; the first matching dictionary wins.
-//! - `s2hkp` and `hk2sp` additionally apply `hk_phrases` or
-//!   `hk_phrases_rev` in their regional phrase round.
+//! - [`OpenCC::s2hk`] and [`OpenCC::s2hkp`] convert to Traditional first.
+//!   The latter checks regional vocabulary before variants in round two.
+//! - [`OpenCC::hk2s`] reverses variants before simplification. [`OpenCC::hk2sp`]
+//!   checks reverse vocabulary first in the same round as reverse variants.
 //!
-//! ## Japanese Kanji (Shinjitai / Kyūjitai)
+//! ## Japanese Kanji (Shinjitai)
 //!
 //! | Direction | Method             | Description                                                  |
 //! |-----------|--------------------|--------------------------------------------------------------|
 //! | T → JP    | [`OpenCC::t2jp`]   | Traditional → Japanese Shinjitai-like variants (Kanji).     |
-//! | JP → T    | [`OpenCC::jp2t`]   | Japanese Shinjitai → Traditional (Kyūjitai-style) mapping.  |
+//! | JP → T    | [`OpenCC::jp2t`]   | Japanese Shinjitai → Traditional Chinese mappings.  |
 //!
 //! - `t2jp` uses `jps_characters_rev` to map Traditional forms to standard
 //!   Japanese Shinjitai (e.g. 體 → 体, 圖 → 図 where applicable).
-//! - `jp2t` combines `jps_phrases` and `jps_characters` to reverse these
-//!   mappings back to Traditional Chinese.
+//! - `jp2t` checks `jps_phrases` before `jps_characters` in one round. See
+//!   [`OpenCC::jp2t`] and [`OpenCC::t2jp`] for legacy pack handling.
 //!
-//! ## Punctuation and Symbols
+//! ## Optional quote conversion
 //!
-//! All direct Chinese conversion methods accept a `punctuation: bool` argument.
-//! When enabled, they normalize punctuation to the target Chinese writing style
-//! after text conversion. [`OpenCC::convert`] and [`OpenCC::convert_with_config`]
-//! honor the same option for every configuration.
-//! With `false`, punctuation is preserved by the punctuation pass; custom
-//! conversion mappings can still replace punctuation explicitly.
+//! With `punctuation` enabled, conversions to Simplified map `「」` to `“”`
+//! and `『』` to `‘’`. Every other configuration, including Japanese mappings,
+//! applies the opposite replacements. With `false` the quote pass is skipped.
+//! Custom mappings can still change punctuation.
+//!
+//! Conversion rounds and quote directions are listed in [`OpenCC::convert`].
 //!
 //! ## User Dictionaries
 //!
+//! User dictionaries influence token boundaries and can change which conversion
+//! keys match. Use [`OpenCC::load_custom_dicts`] to add conversion mappings.
+//!
 //! To add a single word, use [`OpenCC::add_word`]. `None` for the frequency
-//! asks Jieba to select one automatically. These updates affect segmentation;
-//! conversion mappings are managed separately with [`OpenCC::load_custom_dicts`]
-//! or [`OpenCC::load_custom_dict_files`].
+//! asks Jieba to suggest one. Existing words retain their original tags.
 //!
 //! ```rust
 //! use opencc_jieba_rs::OpenCC;
@@ -190,14 +201,23 @@
 //! # }
 //! ```
 //!
-//! `new_with_user_dict()` is a convenience wrapper that loads
-//! `dicts/user_dict.txt`.
+//! [`OpenCC::new_with_user_dict`] loads `dicts/user_dict.txt` relative to the
+//! current working directory.
 //!
 //! ## Optional keyword extraction
 //!
 //! The `keywords` Cargo feature is enabled by default and provides TF-IDF and
 //! TextRank extraction, including all `OpenCC::keyword_extract_*` and
 //! `OpenCC::keyword_weight_*` methods, `Keyword`, `KeywordMethod`, and `POS_KEYWORDS`.
+//!
+//! Each keyword method removes CR and LF before segmenting with HMM disabled. The
+//! default minimum length is two Unicode scalar values. Built-in English stop
+//! words are excluded. `None` and `Some(&[])` skip only POS filtering. `top_k`
+//! caps the number of results and zero yields an empty vector. Weighted calls
+//! return `keyword`, `weight` and `tag` even without a POS filter. Compare scores
+//! within the same ranking. TextRank uses a five-token window and TF-IDF
+//! uses the bundled IDF table.
+//!
 //! To omit those APIs and the embedded IDF dictionary, use:
 //!
 //! ```toml
@@ -205,7 +225,7 @@
 //! opencc-jieba-rs = { version = "0.9.2", default-features = false }
 //! ```
 //!
-//! Segmentation, POS tagging (`jieba_tag()`), user dictionaries, OpenCC conversion,
+//! Segmentation, POS tagging ([`OpenCC::jieba_tag`]), user dictionaries, OpenCC conversion,
 //! and custom conversion dictionaries remain available. The C API explicitly enables
 //! `keywords` to preserve all existing exported functions. Cargo features are additive;
 //! another dependency enabling `keywords` enables it for the shared library build.
@@ -294,6 +314,9 @@
 //!     "自然语言处理与机器学习", 5, Some(opencc_jieba_rs::POS_KEYWORDS),
 //! );
 //! assert!(keywords.len() <= 5);
+//! for kw in keywords {
+//!     println!("{} [{}]: {}", kw.keyword, kw.tag, kw.weight);
+//! }
 //! # }
 //! ```
 //!
@@ -337,7 +360,8 @@
 //! - [`OpenCC::normalize_compat`] normalizes CJK Compatibility Ideographs.
 //! - [`OpenCC::normalize_unicode_compat`] applies only the crate's curated
 //!   Unicode compatibility mappings.
-//! - [`OpenCC::normalize_compat_extended`] combines both tables.
+//! - [`OpenCC::normalize_compat_extended`] checks CJK mappings first and uses
+//!   the curated table for scalars left unchanged. Each input scalar is mapped once.
 //!
 //! These methods are optional preprocessing steps and do not perform OpenCC
 //! dictionary conversion. Normalize first, then pass the result to
@@ -386,7 +410,7 @@
 //! - Use **`t2hk` / `t2hkp` / `hk2t` / `hk2tp`** for Hong Kong variants, and
 //!   **`s2hkp` / `hk2sp`** when Hong Kong phrase preferences are required.
 //! - Use **`t2jp` / `jp2t`** for interoperability with **Japanese Kanji** forms,
-//!   when only character-shape conversion is desired (not full translation).
+//!   including phrase disambiguation in the Japanese-to-Traditional direction.
 //!
 //! For segmentation-only or keyword extraction APIs, see:
 //!

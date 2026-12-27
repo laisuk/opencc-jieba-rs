@@ -131,7 +131,8 @@ fn delim_bmp() -> &'static [u64; 1024] {
     })
 }
 
-/// Returns `true` if `c` is treated as a delimiter.
+/// Returns `true` for a conversion delimiter used by [`OpenCC::split_string_ranges`].
+/// Jieba segmentation methods use their own boundaries.
 ///
 /// This function performs a constant-time bitmap lookup for any BMP character
 /// (`U+0000..=U+FFFF`). Non-BMP code points currently return `false`, since
@@ -148,7 +149,7 @@ fn delim_bmp() -> &'static [u64; 1024] {
 ///
 /// # Performance
 ///
-/// This is a very fast hot-path check:
+/// After initialization a BMP lookup uses:
 ///
 /// - one bitmap access
 /// - one bit test
@@ -299,12 +300,12 @@ pub enum OpenccError {
         max_supported: u16,
     },
 
-    /// Failed to open or read a Jieba user dictionary file.
+    /// Failed to open or read a Jieba user dictionary file as UTF-8.
     UserDictIo(io::Error),
 
-    /// Failed to parse a Jieba user dictionary entry.
+    /// Invalid user file entry or rejected in-memory word or tag.
     ///
-    /// User dictionaries should use the jieba-rs format:
+    /// [`OpenCC::load_user_dict`] expects whitespace-separated fields:
     ///
     /// ```text
     /// word [freq] [tag]
@@ -433,22 +434,22 @@ impl std::error::Error for OpenccError {
 /// v0.8.0
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserDictEntry {
-    /// Word or phrase to add to the Jieba dictionary.
+    /// Nonempty word or phrase. Structured loading accepts whitespace verbatim.
     pub word: String,
 
-    /// Frequency used by Jieba when determining segmentation.
+    /// Explicit frequency, including zero. Higher frequencies favor keeping the word together.
     pub freq: usize,
 
-    /// Optional Jieba part-of-speech tag.
+    /// POS tag for a new word. `None` stores an empty tag. Existing words keep their tag.
     pub tag: Option<String>,
 }
 
 /// The main struct for performing Chinese text conversion and segmentation.
 ///
 /// `OpenCC` combines a vendored Jieba tokenizer with OpenCC-style dictionaries,
-/// allowing high-quality conversion between Simplified, Traditional, Taiwanese,
-/// Hong Kong, and Japanese variants of Chinese. It also supports keyword extraction
-/// and multi-stage phrase replacement.
+/// supporting Simplified and Traditional Chinese, Taiwan and Hong Kong forms,
+/// and Japanese Shinjitai mappings. It supports multi-round phrase replacement
+/// and keyword extraction with the default-enabled `keywords` feature.
 ///
 /// # Example
 ///
@@ -465,7 +466,21 @@ pub struct UserDictEntry {
 /// - Supports segmentation with Jieba (HMM on/off)
 /// - Dictionary-based multi-pass phrase replacement
 /// - Conversion between: Simplified ↔ Traditional, Taiwan, HK, Japanese
-/// - Optional punctuation conversion (e.g., 「」 vs “”) and keyword extraction
+/// - Optional quote conversion after dictionary lookup
+///
+/// # Conversion rounds
+///
+/// Each round segments delimiter-bounded chunks with Jieba and HMM enabled.
+/// Whole-token lookup precedes fallback. Keys cannot span token boundaries.
+/// For a given key the first matching dictionary wins. Unmatched two-character
+/// tokens fall back to individual characters. Longer unmatched tokens use
+/// left-to-right longest matching within the token (up to 64 characters per
+/// fallback lookup). Single-character delimiters pass through unchanged.
+/// Only a subsequent round can resegment and convert a replacement.
+///
+/// Taiwan and Hong Kong variant dictionaries handle characters and contextual
+/// spellings. Configurations ending in `p` also apply regional vocabulary
+/// preferences. See [`OpenCC::convert`] for the full list.
 ///
 pub struct OpenCC {
     /// Shared low-level tokenizer from this crate's vendored Jieba implementation.
@@ -496,6 +511,8 @@ impl OpenCC {
     /// initializes the Jieba tokenizer, and prepares the dictionary engine.
     /// Both embedded resources use the vendored pure Rust Zstandard decoder;
     /// the `dictionary-build` feature is not required.
+    /// If the embedded conversion JSON fails to deserialize, the loader prints
+    /// a diagnostic to stderr and falls back to empty conversion mappings.
     ///
     /// # Panics
     ///
@@ -614,10 +631,18 @@ impl OpenCC {
     /// the built-in conversion dictionary and dictionaries loaded through
     /// [`OpenCC::load_dictionary_zstd`].
     ///
+    /// # Errors
+    ///
+    /// Empty keys or values and keys longer than 65,535 Unicode scalar values
+    /// return [`OpenccError::CustomDictParse`] before any slot changes.
+    /// An empty override clears its slot.
+    ///
     /// # Phrase matching and Jieba
     ///
-    /// Phrase mappings operate on Jieba-tokenized text. If Jieba splits a custom
-    /// source phrase, add that phrase to the Jieba user dictionary as well.
+    /// A conversion key must fit inside one token. If Jieba splits the source
+    /// phrase, [`Self::add_word`] can encourage a single token. The [`OpenCC`]
+    /// matching rules apply to custom entries. A later successful call to
+    /// [`Self::load_dictionary_zstd`] replaces these mappings along with the rest of the pack.
     ///
     /// # Since
     /// v0.8.0
@@ -675,6 +700,9 @@ impl OpenCC {
     /// Empty lines and comment lines starting with `#` are ignored. If multiple
     /// target values are present, only the first whitespace-separated value is used.
     ///
+    /// A first-line UTF-8 BOM is skipped. Leading whitespace before `#` is
+    /// allowed. The source before the first tab is used verbatim.
+    ///
     /// Files within each specification are read in the supplied order. The parsed
     /// entries are then applied through [`OpenCC::load_custom_dicts`], so pair-based
     /// and file-based customization share identical append/override semantics.
@@ -685,7 +713,8 @@ impl OpenCC {
     /// # Errors
     ///
     /// Returns an error if a file cannot be opened/read or contains a malformed
-    /// dictionary entry.
+    /// dictionary entry. [`Self::load_custom_dicts`] also validates the resulting pairs.
+    /// An override with no files clears the slot.
     ///
     /// No conversion dictionary changes are applied unless all files have been
     /// successfully parsed.
@@ -778,9 +807,9 @@ impl OpenCC {
 
     /// Loads a Jieba user dictionary into the current [`OpenCC`] instance.
     ///
-    /// This method mutates the internal Jieba tokenizer by merging entries from
-    /// the provided user dictionary file. Newly loaded entries may override or
-    /// influence segmentation behavior.
+    /// Entries update frequencies in file order and may change segmentation,
+    /// including which phrases match during conversion. Conversion mappings
+    /// are loaded separately via [`Self::load_custom_dict_files`].
     ///
     /// # Jieba sharing behavior
     ///
@@ -791,7 +820,7 @@ impl OpenCC {
     ///
     /// # User dictionary format
     ///
-    /// The file must follow the `jieba-rs` format:
+    /// Use UTF-8 text with one entry per line:
     ///
     /// ```text
     /// word [freq] [tag]
@@ -806,9 +835,12 @@ impl OpenCC {
     /// ```
     ///
     /// Omit the frequency to let Jieba suggest it in file order, as in
-    /// `word` or `word tag`. A standalone tag must contain only letters.
+    /// `word` or `word tag`. Without a frequency each tag character must
+    /// satisfy [`char::is_alphabetic`].
     /// Explicit frequencies are unsigned integers, including zero.
     ///
+    /// Blank lines are skipped. Lines use whitespace-separated fields with no
+    /// comment syntax. Tags cannot contain NUL. Existing words retain their tags.
     /// I/O or format errors leave the tokenizer unchanged.
     ///
     /// # Examples
@@ -846,10 +878,13 @@ impl OpenCC {
     /// - a required frequency
     /// - an optional part-of-speech tag
     ///
-    /// All entries are validated before updates begin. Shared tokenizers are cloned on write.
+    /// An empty word returns [`OpenccError::UserDictParse`] before any updates.
+    /// This structured path checks only for empty words. It accepts whitespace
+    /// and unrestricted tags. Entries apply in order, cloning a shared tokenizer on write.
+    /// Existing words retain their tags when their frequencies change.
     ///
-    /// This method affects Jieba segmentation only. It does not modify OpenCC
-    /// conversion dictionaries.
+    /// Updates affect segmentation and POS lookup, which can influence conversion
+    /// and keyword extraction. Conversion mappings are managed separately.
     ///
     /// # Arguments
     ///
@@ -902,12 +937,13 @@ impl OpenCC {
         Ok(())
     }
 
-    /// Adds or updates a word in this instance's Jieba segmentation dictionary.
+    /// Adds a word or updates its frequency in this instance's Jieba segmentation dictionary.
     ///
     /// This is a convenient high-level alternative to accessing the public
     /// [`OpenCC::jieba`] tokenizer directly. It supports an optional frequency
     /// and an optional part-of-speech (POS) tag.
     ///
+    /// New words default to an empty tag. Existing words retain their original tag.
     /// The change affects Jieba word segmentation and related operations that
     /// use this tokenizer. It does not modify the OpenCC Simplified/Traditional
     /// conversion dictionaries.
@@ -917,10 +953,9 @@ impl OpenCC {
     /// - `word`: The word or phrase to register. It must be non-empty and must
     ///   not contain whitespace.
     /// - `freq`: Optional word frequency. `Some(n)` explicitly sets the
-    ///   frequency to `n`; `None` lets Jieba determine the frequency using
-    ///   its own default behavior.
+    ///   frequency to `n`. `None` uses [`Jieba::suggest_freq`].
     /// - `tag`: Optional part-of-speech tag, such as `"n"` (noun) or `"nz"`
-    ///   (proper noun). `None` omits the tag. A supplied tag must not contain
+    ///   (proper noun). `None` gives a new word an empty tag. A supplied tag must not contain
     ///   whitespace or NUL characters.
     ///
     /// # Sharing and mutation
@@ -1026,11 +1061,12 @@ impl OpenCC {
     ///
     /// The conversion direction is determined using [`OpenCC::zho_check`]:
     ///
-    /// - `2` (Simplified): converts the word using `s2t`.
-    /// - `1` (Traditional): converts the word using `t2s`.
+    /// - `2` (Simplified): converts the word using [`Self::s2t`] with quote conversion disabled.
+    /// - `1` (Traditional): converts the word using [`Self::t2s`] with quote conversion disabled.
     /// - `0` (undetermined): registers the original word only.
     ///
-    /// Both forms receive the same optional frequency and POS tag.
+    /// An explicit frequency applies to both forms. With `None`, Jieba suggests
+    /// frequencies separately in registration order. Only new words take the supplied tag.
     /// If conversion produces an identical word, it is registered only once.
     ///
     /// # Limitations
@@ -1043,8 +1079,8 @@ impl OpenCC {
     ///
     /// Use a custom dictionary or register regional terms explicitly when needed.
     ///
-    /// This method affects Jieba segmentation only. It does not modify the
-    /// OpenCC conversion dictionaries.
+    /// Registration affects segmentation and tagging. Token boundaries can
+    /// change which phrases match during conversion.
     ///
     /// A high word frequency encourages Jieba to preserve a word during
     /// segmentation, but does not guarantee preservation in every context.
@@ -1054,9 +1090,9 @@ impl OpenCC {
     /// - `word`: The word or phrase to register. It must be non-empty and must
     ///   not contain whitespace.
     /// - `freq`: Optional word frequency. `Some(n)` explicitly sets the
-    ///   frequency; `None` lets Jieba determine its default.
-    /// - `tag`: Optional POS tag. A supplied tag must not contain whitespace
-    ///   or NUL characters.
+    ///   frequency. `None` uses [`Jieba::suggest_freq`].
+    /// - `tag`: Optional POS tag for new words. `None` stores an empty tag.
+    ///   Supplied tags must be free of whitespace and NUL characters.
     ///
     /// # Sharing and mutation
     ///
@@ -1175,15 +1211,15 @@ impl OpenCC {
     /// Internal fallible constructor for [`OpenCC`].
     ///
     /// This method initializes the embedded Jieba tokenizer from the compressed
-    /// dictionary bundled with the crate. It performs all setup without panicking
-    /// and returns a [`Result`] instead.
+    /// dictionary bundled with the crate. Embedded conversion pack initialization
+    /// follows the same fallback and panic rules as [`Self::new`].
     ///
     /// # Errors
     ///
     /// Returns an error if:
     ///
     /// - the embedded zstd dictionary cannot be decoded
-    /// - the embedded Jieba dictionary is invalid or fails to initialize
+    /// - the embedded Jieba dictionary cannot be decoded or initialized
     ///
     /// # Notes
     ///
@@ -1245,7 +1281,7 @@ impl OpenCC {
 
     /// Creates a new [`OpenCC`] instance and loads a user dictionary from the given path.
     ///
-    /// This is a convenience constructor equivalent to:
+    /// On success this gives the same tokenizer and conversion mappings as:
     ///
     /// ```no_run
     /// # use opencc_jieba_rs::OpenCC;
@@ -1256,12 +1292,14 @@ impl OpenCC {
     /// # }
     /// ```
     ///
+    /// Embedded conversion mappings follow the fallback and panic rules of [`Self::new`].
+    ///
     /// # Errors
     ///
     /// Returns an error if:
     ///
-    /// - the embedded Jieba dictionary fails to initialize
-    /// - the user dictionary file cannot be opened
+    /// - the embedded Jieba dictionary cannot be decoded or initialized
+    /// - the user dictionary file cannot be opened or read as UTF-8
     /// - the user dictionary format is invalid
     ///
     /// # Examples
@@ -1288,19 +1326,21 @@ impl OpenCC {
     /// OpenCC conversion dictionaries and Jieba tokenizer, then applies the
     /// supplied [`UserDictEntry`] values.
     ///
-    /// This affects Jieba segmentation only. It does not modify the OpenCC
-    /// conversion dictionaries.
+    /// Entries affect segmentation and tagging. See [`Self::load_user_dict_entries`]
+    /// for validation and duplicate handling.
     ///
     /// # Arguments
     ///
     /// * `entries` - Jieba user-dictionary entries to load.
     ///
+    /// Embedded conversion mappings follow the fallback and panic rules of [`Self::new`].
+    ///
     /// # Errors
     ///
     /// Returns an error if:
     ///
-    /// - the embedded Jieba dictionary fails to initialize
-    /// - any user-dictionary entry is invalid
+    /// - the embedded Jieba dictionary cannot be decoded or initialized
+    /// - any entry has an empty word (see [`Self::load_user_dict_entries`])
     ///
     /// # Example
     ///
@@ -1330,7 +1370,7 @@ impl OpenCC {
     }
 
     /// Creates a new [`OpenCC`] instance and loads a user dictionary from the
-    /// default path `dicts/user_dict.txt`.
+    /// default path `dicts/user_dict.txt` relative to the current working directory.
     ///
     /// This is a convenience wrapper around
     /// [`OpenCC::try_new_with_user_dict_path`].
@@ -1340,12 +1380,14 @@ impl OpenCC {
     /// - If the file exists, it will be loaded
     /// - If the file is missing or invalid, an error is returned
     ///
+    /// Embedded conversion mappings follow the fallback and panic rules of [`Self::new`].
+    ///
     /// # Errors
     ///
     /// Returns an error if:
     ///
-    /// - the embedded Jieba dictionary fails to initialize
-    /// - the default user dictionary cannot be opened
+    /// - the embedded Jieba dictionary cannot be decoded or initialized
+    /// - the default user dictionary cannot be opened or read as UTF-8
     /// - the user dictionary format is invalid
     ///
     /// # Examples
@@ -1631,7 +1673,8 @@ impl OpenCC {
 
     /// Splits text into non-overlapping ranges between delimiter characters.
     ///
-    /// Each `Range<usize>` corresponds to a segment bounded by or ending at a delimiter.
+    /// The nonempty UTF-8 byte ranges cover `text` in order. Each [`is_delimiter`]
+    /// match ends a range, even for consecutive delimiters. Empty input yields no ranges.
     ///
     /// - If `inclusive` is true, the delimiter is included at the end of each content range.
     /// - If `inclusive` is false, content segments and delimiter segments are separate ranges.
@@ -1777,7 +1820,7 @@ impl OpenCC {
     /// # Arguments
     ///
     /// * `input` — The input text to segment.
-    /// * `hmm` — Whether to enable Hidden Markov Model (HMM) for unknown word detection.
+    /// * `hmm` — Enable Hidden Markov Model (HMM) segmentation for eligible unknown runs.
     ///
     /// # Returns
     ///
@@ -1788,7 +1831,7 @@ impl OpenCC {
     /// - This is the **default Jieba segmentation mode**.
     /// - With HMM enabled, missing Traditional forms can share the original Simplified
     ///   emission vector at build time. Existing partial vectors take precedence.
-    /// - Parallel execution is used for sufficiently large inputs with multiple independent chunks.
+    /// - Large inputs may run in parallel when independent chunks and workers are available.
     ///
     /// # Example
     ///
@@ -1826,7 +1869,7 @@ impl OpenCC {
     /// # Arguments
     ///
     /// * `input` — The input text to segment.
-    /// * `hmm` — Whether to enable Hidden Markov Model (HMM) for unknown word detection.
+    /// * `hmm` — Enable Hidden Markov Model (HMM) segmentation for eligible unknown runs.
     ///
     /// # Returns
     ///
@@ -1834,9 +1877,10 @@ impl OpenCC {
     ///
     /// # Notes
     ///
-    /// - Search mode produces **more tokens** than [`OpenCC::jieba_cut`].
+    /// - Search mode can add dictionary bigrams and trigrams and parts of connected
+    ///   identifiers before the original token. Short inputs may match [`OpenCC::jieba_cut`].
     /// - Tokens may overlap due to substring generation.
-    /// - Parallel execution is used for sufficiently large inputs with multiple independent chunks.
+    /// - Large inputs may run in parallel when independent chunks and workers are available.
     ///
     /// # Example
     ///
@@ -1862,8 +1906,8 @@ impl OpenCC {
 
     /// Segments input text using Jieba **full mode**.
     ///
-    /// Full mode returns all possible words that can be matched from the
-    /// dictionary. This produces the largest number of tokens and is mainly
+    /// Full mode emits overlapping dictionary matches and uncovered CJK
+    /// characters individually. It is mainly
     /// useful for exhaustive text analysis.
     ///
     /// Uses Jieba's own `cut_all()` boundaries, including its grouping of
@@ -1880,13 +1924,13 @@ impl OpenCC {
     ///
     /// # Returns
     ///
-    /// A `Vec<String>` containing all matched tokens.
+    /// A `Vec<String>` containing matches and uncovered text in input order.
     ///
     /// # Notes
     ///
-    /// - Full mode produces **significantly more tokens** than [`OpenCC::jieba_cut`].
+    /// - Token counts depend on dictionary coverage and overlap.
     /// - Hidden Markov Model (HMM) is **not used** in this mode.
-    /// - Parallel execution is used for sufficiently large inputs with multiple independent chunks.
+    /// - Large inputs may run in parallel when independent chunks and workers are available.
     ///
     /// # Example
     ///
@@ -1912,8 +1956,9 @@ impl OpenCC {
 
     /// Tags input text using Jieba **part-of-speech (POS) tagging**.
     ///
-    /// POS tagging performs segmentation and assigns a grammatical category
-    /// to each token, such as noun, verb, adjective, pronoun, or English word.
+    /// Jieba looks up dictionary tags (which may be empty) and guesses a tag
+    /// for unknown tokens. The `hmm` flag controls segmentation. The POS model
+    /// may still guess tags for unknown CJK tokens with `hmm` disabled.
     /// This is useful for downstream natural-language processing tasks such as
     /// keyword filtering, grammar analysis, readability checks, and text mining.
     ///
@@ -1928,7 +1973,7 @@ impl OpenCC {
     /// # Arguments
     ///
     /// * `input` — The input text to tag.
-    /// * `hmm` — Whether to enable Hidden Markov Model (HMM) for unknown word detection.
+    /// * `hmm` — Enable Hidden Markov Model (HMM) segmentation for eligible unknown runs.
     ///
     /// # Returns
     ///
@@ -1936,10 +1981,9 @@ impl OpenCC {
     ///
     /// # Notes
     ///
-    /// - This API performs both segmentation and POS annotation.
     /// - Common tags include `n` (noun), `v` (verb), `a` (adjective),
     ///   `r` (pronoun), `ns` (place name), and `eng` (English word).
-    /// - Parallel execution is used for sufficiently large inputs with multiple independent chunks.
+    /// - Large inputs may run in parallel when independent chunks and workers are available.
     ///
     /// # Example
     ///
@@ -1971,8 +2015,9 @@ impl OpenCC {
     /// # Arguments
     ///
     /// * `input` - The input text to be segmented.
-    /// * `hmm` - Whether to enable HMM for unknown word recognition.
-    /// * `delimiter` - The separator inserted between tokens.
+    /// * `hmm` - Enable HMM segmentation for eligible unknown runs.
+    /// * `delimiter` - Inserted between adjacent tokens, including around whitespace
+    ///   and punctuation tokens. An empty delimiter concatenates the tokens.
     ///
     /// # Returns
     ///
@@ -1986,6 +2031,8 @@ impl OpenCC {
     ///
     /// // Verify equivalence with the standard Jieba cut + join.
     /// assert_eq!(joined, opencc.jieba_cut(input, true).join(" "));
+    /// assert_eq!(opencc.jieba_cut_and_join("", false, "/"), "");
+    /// assert_eq!(opencc.jieba_cut_and_join("甲 乙", false, "|"), "甲| |乙");
     /// ```
     pub fn jieba_cut_and_join(&self, input: &str, hmm: bool, delimiter: &str) -> String {
         let mut output = String::new();
@@ -2039,13 +2086,12 @@ impl OpenCC {
 
     /// Converts Simplified Chinese to Traditional Chinese.
     ///
-    /// This uses dictionary-based phrase mapping and segmentation via Jieba
-    /// to convert Simplified Chinese (`简体中文`) into Traditional Chinese (`繁體中文`).
+    /// Checks `st_phrases` before `st_characters` in one Jieba-segmented round.
     ///
     /// # Arguments
     ///
     /// * `input` - The Simplified Chinese input text.
-    /// * `punctuation` - Whether to normalize punctuation to the target Chinese writing style.
+    /// * `punctuation` - Apply the final quote mapping. `“”` → `「」` and `‘’` → `『』`.
     ///
     /// # Returns
     ///
@@ -2069,13 +2115,12 @@ impl OpenCC {
 
     /// Converts Traditional Chinese to Simplified Chinese.
     ///
-    /// Uses multi-stage dictionary mapping to reduce `繁體中文` into `简体中文`,
-    /// optionally preserving segmentation hints.
+    /// Checks `ts_phrases` before `ts_characters` in one Jieba-segmented round.
     ///
     /// # Arguments
     ///
     /// * `input` - The Traditional Chinese input.
-    /// * `punctuation` - Whether to normalize punctuation to the target Chinese writing style.
+    /// * `punctuation` - Apply the final quote mapping. `「」` → `“”` and `『』` → `‘’`.
     ///
     /// # Returns
     ///
@@ -2097,21 +2142,21 @@ impl OpenCC {
         }
     }
 
-    /// Converts Simplified Chinese to Traditional Chinese (Taiwan standard).
+    /// Converts Simplified Chinese to Traditional Chinese (Taiwan variants).
     ///
-    /// Applies additional Taiwan-specific phrase mappings after the general
-    /// Simplified-to-Traditional conversion step.
+    /// After Simplified-to-Traditional conversion, round two checks Taiwan
+    /// variant phrases before character variants. Use [`Self::s2twp`] for regional vocabulary.
     ///
     /// # Arguments
     ///
     /// * `input` - The Simplified Chinese input text.
-    /// * `punctuation` - Whether to normalize punctuation to the target Chinese writing style.
+    /// * `punctuation` - Apply the final quote mapping. `“”` → `「」` and `‘’` → `『』`.
     ///
     /// # Example
     /// ```
     /// let opencc = opencc_jieba_rs::OpenCC::new();
     /// let tw = opencc.s2tw("“春眠不觉晓，处处闻啼鸟。”", true);
-    /// println!("{}", tw); // "「春眠不覺曉，處處聞啼鳥。」"
+    /// assert_eq!(tw, "「春眠不覺曉，處處聞啼鳥。」");
     /// ```
     pub fn s2tw(&self, input: &str, punctuation: bool) -> String {
         let round1 = [&self.dictionary.st_phrases, &self.dictionary.st_characters];
@@ -2131,12 +2176,14 @@ impl OpenCC {
 
     /// Converts Traditional Chinese (Taiwan standard) to Simplified Chinese.
     ///
-    /// Reverses Taiwan-specific phrases and maps them back to Simplified form.
+    /// Round one checks reverse Taiwan character variants before reverse variant
+    /// phrases. Round two applies Traditional-to-Simplified phrases and characters.
+    /// Use [`Self::tw2sp`] to reverse regional vocabulary as well.
     ///
     /// # Arguments
     ///
     /// * `input` - The Taiwanese Traditional Chinese input.
-    /// * `punctuation` - Whether to normalize punctuation to the target Chinese writing style.
+    /// * `punctuation` - Apply the final quote mapping. `「」` → `“”` and `『』` → `‘’`.
     ///
     /// # Returns
     ///
@@ -2146,7 +2193,7 @@ impl OpenCC {
     /// ```
     /// let opencc = opencc_jieba_rs::OpenCC::new();
     /// let simp = opencc.tw2s("「春眠不覺曉，處處聞啼鳥。」", true);
-    /// println!("{}", simp); // "“春眠不觉晓，处处闻啼鸟。”"
+    /// assert_eq!(simp, "“春眠不觉晓，处处闻啼鸟。”");
     /// ```
     pub fn tw2s(&self, input: &str, punctuation: bool) -> String {
         let round1 = [
@@ -2168,8 +2215,8 @@ impl OpenCC {
     ///
     /// Performs two dictionary-conversion rounds:
     ///
-    /// 1. Simplified-to-Traditional phrases and characters.
-    /// 2. Taiwan phrases, variant phrases, and character variants together,
+    /// 1. Simplified-to-Traditional phrases before characters.
+    /// 2. Taiwan vocabulary, variant phrases, and character variants together,
     ///    in that priority order.
     ///
     /// Punctuation marks are optionally converted after both dictionary rounds,
@@ -2178,13 +2225,15 @@ impl OpenCC {
     /// # Arguments
     ///
     /// * `input` - The Simplified Chinese input.
-    /// * `punctuation` - Whether to normalize punctuation to the target Chinese writing style.
+    /// * `punctuation` - Apply the final quote mapping. `“”` → `「」` and `‘’` → `『』`.
     ///
     /// # Example
     /// ```
     /// let opencc = opencc_jieba_rs::OpenCC::new();
     /// let result = opencc.s2twp("“你好，世界”", true);
-    /// assert_eq!(result.contains("「你好，世界」"), true);
+    /// assert_eq!(result, "「你好，世界」");
+    /// assert_eq!(opencc.s2tw("鼠标", false), "鼠標");
+    /// assert_eq!(opencc.s2twp("鼠标", false), "滑鼠");
     /// ```
     pub fn s2twp(&self, input: &str, punctuation: bool) -> String {
         let round1 = [&self.dictionary.st_phrases, &self.dictionary.st_characters];
@@ -2205,13 +2254,14 @@ impl OpenCC {
 
     /// Converts Taiwanese Traditional Chinese to Simplified Chinese, with optional punctuation conversion.
     ///
-    /// When requested, punctuation transformation (e.g., `「」` → `“”`) is
-    /// applied after textual content replacement.
+    /// As in [`Self::tw2s`], reverse Taiwan variants precede simplification.
+    /// A separate middle round applies `tw_phrases_rev` to the normalized text.
+    /// This differs from the combined lookup in [`Self::tw2tp`].
     ///
     /// # Arguments
     ///
     /// * `input` - The Traditional Chinese input.
-    /// * `punctuation` - Whether to normalize punctuation to the target Chinese writing style.
+    /// * `punctuation` - Apply the final quote mapping. `「」` → `“”` and `『』` → `‘’`.
     ///
     /// # Returns
     ///
@@ -2221,7 +2271,9 @@ impl OpenCC {
     /// ```
     /// let opencc = opencc_jieba_rs::OpenCC::new();
     /// let result = opencc.tw2sp("「春眠不覺曉，處處聞啼鳥。」", true);
-    /// assert!(result.contains("“春眠不觉晓，处处闻啼鸟。”"));
+    /// assert_eq!(result, "“春眠不觉晓，处处闻啼鸟。”");
+    /// assert_eq!(opencc.tw2s("滑鼠", false), "滑鼠");
+    /// assert_eq!(opencc.tw2sp("滑鼠", false), "鼠标");
     /// ```
     pub fn tw2sp(&self, input: &str, punctuation: bool) -> String {
         let round1 = [
@@ -2240,21 +2292,21 @@ impl OpenCC {
         }
     }
 
-    /// Converts Simplified Chinese to Traditional Chinese (Hong Kong standard).
+    /// Converts Simplified Chinese to Traditional Chinese (Hong Kong variants).
     ///
-    /// This adds phrase mapping specific to the Hong Kong locale after a
-    /// general Simplified-to-Traditional conversion step.
+    /// After Simplified-to-Traditional conversion, round two checks Hong Kong
+    /// variant phrases before character variants. Use [`Self::s2hkp`] for regional vocabulary.
     ///
     /// # Arguments
     ///
     /// * `input` - Simplified Chinese text.
-    /// * `punctuation` - Whether to normalize punctuation to the target Chinese writing style.
+    /// * `punctuation` - Apply the final quote mapping. `“”` → `「」` and `‘’` → `『』`.
     ///
     /// # Example
     /// ```
     /// let opencc = opencc_jieba_rs::OpenCC::new();
     /// let hk = opencc.s2hk("“春眠不觉晓，处处闻啼鸟。”", true);
-    /// println!("{}", hk); // "「春眠不覺曉，處處聞啼鳥。」"
+    /// assert_eq!(hk, "「春眠不覺曉，處處聞啼鳥。」");
     /// ```
     pub fn s2hk(&self, input: &str, punctuation: bool) -> String {
         let round1 = [&self.dictionary.st_phrases, &self.dictionary.st_characters];
@@ -2276,18 +2328,19 @@ impl OpenCC {
     /// preferences (S → T → HKP).
     ///
     /// Round 1 applies the standard Simplified-to-Traditional dictionaries.
-    /// Round 2 applies Hong Kong phrases, variant phrases, and character
+    /// Round 2 applies Hong Kong vocabulary, variant phrases, and character
     /// variants together in priority order.
     ///
     /// # Arguments
     ///
     /// * `input` - Simplified Chinese text.
-    /// * `punctuation` - Whether to normalize punctuation to the target Chinese writing style.
+    /// * `punctuation` - Apply the final quote mapping. `“”` → `「」` and `‘’` → `『』`.
     ///
     /// # Example
     ///
     /// ```
     /// let opencc = opencc_jieba_rs::OpenCC::new();
+    /// assert_eq!(opencc.s2hk("鼠标", false), "鼠標");
     /// assert_eq!(opencc.s2hkp("鼠标", false), "滑鼠");
     /// ```
     pub fn s2hkp(&self, input: &str, punctuation: bool) -> String {
@@ -2307,21 +2360,22 @@ impl OpenCC {
         }
     }
 
-    /// Converts Traditional Chinese to Simplified Chinese (Hong Kong standard).
+    /// Converts Traditional Chinese to Simplified Chinese (Hong Kong variants).
     ///
-    /// This normalizes Hong Kong variants before the general
-    /// Traditional-to-Simplified conversion step.
+    /// Round one checks reverse Hong Kong variant phrases before character variants.
+    /// Round two simplifies phrases and characters. [`Self::hk2sp`] also reverses
+    /// regional vocabulary in round one.
     ///
     /// # Arguments
     ///
     /// * `input` - Hong Kong Traditional Chinese text.
-    /// * `punctuation` - Whether to normalize punctuation to the target Chinese writing style.
+    /// * `punctuation` - Apply the final quote mapping. `「」` → `“”` and `『』` → `‘’`.
     ///
     /// # Example
     /// ```
     /// let opencc = opencc_jieba_rs::OpenCC::new();
     /// let hk = opencc.hk2s("「春眠不覺曉，處處聞啼鳥。」", true);
-    /// println!("{}", hk); // "“春眠不觉晓，处处闻啼鸟。”"
+    /// assert_eq!(hk, "“春眠不觉晓，处处闻啼鸟。”");
     /// ```
     pub fn hk2s(&self, input: &str, punctuation: bool) -> String {
         let round1 = [
@@ -2342,19 +2396,20 @@ impl OpenCC {
     /// Converts Hong Kong Traditional text with phrase preferences to
     /// Simplified Chinese (HKP → T → S).
     ///
-    /// Round 1 normalizes Hong Kong phrases, reverse variant phrases, and
-    /// character variants together. Round 2 applies the standard
+    /// Round 1 reverses Hong Kong vocabulary, contextual variants, and
+    /// character variants together, in that order. Round 2 applies the standard
     /// Traditional-to-Simplified dictionaries.
     ///
     /// # Arguments
     ///
     /// * `input` - Hong Kong Traditional Chinese text.
-    /// * `punctuation` - Whether to normalize punctuation to the target Chinese writing style.
+    /// * `punctuation` - Apply the final quote mapping. `「」` → `“”` and `『』` → `‘’`.
     ///
     /// # Example
     ///
     /// ```
     /// let opencc = opencc_jieba_rs::OpenCC::new();
+    /// assert_eq!(opencc.hk2s("滑鼠", false), "滑鼠");
     /// assert_eq!(opencc.hk2sp("滑鼠", false), "鼠标");
     /// ```
     pub fn hk2sp(&self, input: &str, punctuation: bool) -> String {
@@ -2377,16 +2432,15 @@ impl OpenCC {
     /// Converts Traditional Chinese (T) text to **Taiwan Traditional Chinese (T→Tw)**.
     ///
     /// This corresponds to the OpenCC configuration **`t2tw`**, applying
-    /// Taiwan-specific character variants.
+    /// Taiwan-specific character and phrase variants. See [`Self::t2twp`] for regional vocabulary.
     ///
     /// The conversion performs:
     /// - Phrase-level segmentation via Jieba
     /// - Dictionary-based replacements using **`tw_variants_phrases`** before **`tw_variants`**
-    /// - Punctuation is normalized to the target Chinese writing style when requested.
     ///
     /// # Arguments
     /// - `input` — UTF-8 Traditional Chinese text.
-    /// - `punctuation` — Whether to normalize punctuation to the target Chinese writing style.
+    /// - `punctuation` — Apply the final quote mapping. `“”` → `「」` and `‘’` → `『』`.
     ///
     /// # Returns
     /// A `String` containing the converted Taiwan Traditional Chinese output.
@@ -2394,7 +2448,7 @@ impl OpenCC {
     /// # Example
     /// ```rust
     /// let opencc = opencc_jieba_rs::OpenCC::new();
-    /// let out = opencc.t2tw("繁體字", false);
+    /// assert_eq!(opencc.t2tw("鼠標", false), "鼠標");
     /// ```
     pub fn t2tw(&self, input: &str, punctuation: bool) -> String {
         let dict_refs = [
@@ -2410,7 +2464,7 @@ impl OpenCC {
     }
 
     /// Converts Traditional Chinese (T) text to **Taiwan Traditional Chinese with
-    /// phrase-level idioms (T→Twp)**.
+    /// regional vocabulary (T→Twp)**.
     ///
     /// This corresponds to the OpenCC configuration **`t2twp`**. It segments the
     /// input once and applies these dictionaries in precedence order:
@@ -2419,17 +2473,17 @@ impl OpenCC {
     /// 2. `tw_variants_phrases`
     /// 3. `tw_variants`
     ///
-    /// The first matching dictionary wins. A replacement is emitted directly and
+    /// For the same key, the first matching dictionary wins. A replacement
     /// is not passed through the remaining dictionaries, so dictionary precedence
-    /// remains deterministic without a second conversion round. Punctuation is normalized to the target Chinese writing style when requested.
+    /// remains deterministic without a second conversion round. Quote conversion runs last.
     ///
     /// # Arguments
     /// - `input` — UTF-8 Traditional Chinese text.
-    /// - `punctuation` — Whether to normalize punctuation to the target Chinese writing style.
+    /// - `punctuation` — Apply the final quote mapping. `“”` → `「」` and `‘’` → `『』`.
     ///
     /// # Returns
     /// A `String` containing the fully converted Taiwan Traditional Chinese result
-    /// with Taiwan-specific idioms and variants.
+    /// with Taiwan-specific vocabulary and variants.
     ///
     /// # Example
     /// ```
@@ -2454,19 +2508,17 @@ impl OpenCC {
     /// Chinese (T)**.
     ///
     /// This corresponds to the OpenCC configuration **`tw2t`**.
-    /// It removes Taiwan-specific character variants and idioms, normalizing the
-    /// text back to standard Traditional Chinese.
+    /// Normalizes character and phrase variants. [`Self::tw2tp`] also reverses regional vocabulary.
     ///
     /// This function performs:
     /// - Phrase-level segmentation using Jieba
     /// - A single-round dictionary replacement using:
     ///   - `tw_variants_rev` (reverse character variants)
     ///   - `tw_variants_rev_phrases` (reverse phrase-level variants)
-    /// - Punctuation is normalized to the target Chinese writing style when requested.
     ///
     /// # Arguments
     /// - `input` — UTF-8 Taiwan Traditional Chinese text.
-    /// - `punctuation` — Whether to normalize punctuation to the target Chinese writing style.
+    /// - `punctuation` — Apply the final quote mapping. `“”` → `「」` and `‘’` → `『』`.
     ///
     /// # Returns
     /// A `String` containing the normalized Traditional Chinese output.
@@ -2474,9 +2526,7 @@ impl OpenCC {
     /// # Example
     /// ```
     /// let opencc = opencc_jieba_rs::OpenCC::new();
-    /// let text = "裡面"; // Taiwan variant
-    /// let out = opencc.tw2t(text, false);
-    /// assert_eq!(out, "裡面"); // Standard Traditional
+    /// assert_eq!(opencc.tw2t("滑鼠", false), "滑鼠");
     /// ```
     pub fn tw2t(&self, input: &str, punctuation: bool) -> String {
         let dict_refs = [
@@ -2492,7 +2542,7 @@ impl OpenCC {
     }
 
     /// Converts **Taiwan Traditional Chinese (Tw)** to **Standard Traditional Chinese
-    /// with phrase refinement (Tw→Tp)**.
+    /// with reverse vocabulary mappings (Tw→Tp)**.
     ///
     /// This corresponds to the OpenCC configuration **`tw2tp`**. It segments the
     /// input once and applies these dictionaries in precedence order:
@@ -2501,13 +2551,13 @@ impl OpenCC {
     /// 2. `tw_variants_rev_phrases`
     /// 3. `tw_phrases_rev`
     ///
-    /// The first matching dictionary wins. A replacement is emitted directly and
+    /// For the same key, the first matching dictionary wins. A replacement
     /// is not passed through the remaining dictionaries, avoiding a second
-    /// segmentation and conversion round. Punctuation is normalized to the target Chinese writing style when requested.
+    /// segmentation and conversion round. Quote conversion runs last.
     ///
     /// # Arguments
     /// - `input` — UTF-8 Taiwan Traditional Chinese text.
-    /// - `punctuation` — Whether to normalize punctuation to the target Chinese writing style.
+    /// - `punctuation` — Apply the final quote mapping. `“”` → `「」` and `‘’` → `『』`.
     ///
     /// # Returns
     /// A `String` containing fully normalized Traditional Chinese with enhanced
@@ -2536,14 +2586,14 @@ impl OpenCC {
     /// Chinese (T→HK)**.
     ///
     /// This corresponds to the OpenCC configuration **`t2hk`**, applying
-    /// Hong-Kong–specific character variants and phrase preferences.
+    /// `hk_variants_phrases` before `hk_variants`. For regional vocabulary use [`Self::t2hkp`].
     ///
     /// Phrase-level segmentation is used internally.
     ///
     /// # Arguments
     ///
     /// * `input` - UTF-8 Traditional Chinese text.
-    /// * `punctuation` - Whether to normalize punctuation to the target Chinese writing style.
+    /// * `punctuation` - Apply the final quote mapping. `“”` → `「」` and `‘’` → `『』`.
     pub fn t2hk(&self, input: &str, punctuation: bool) -> String {
         let dict_refs = [
             &self.dictionary.hk_variants_phrases,
@@ -2567,14 +2617,14 @@ impl OpenCC {
     /// 2. `hk_variants_phrases`
     /// 3. `hk_variants`
     ///
-    /// The first matching dictionary wins. A replacement is emitted directly and
+    /// For the same key, the first matching dictionary wins. A replacement
     /// is not passed through the remaining dictionaries, preserving deterministic
-    /// dictionary precedence without a second conversion round. Punctuation is normalized to the target Chinese writing style when requested.
+    /// dictionary precedence without a second conversion round. Quote conversion runs last.
     ///
     /// # Arguments
     ///
     /// * `input` - UTF-8 Traditional Chinese text.
-    /// * `punctuation` - Whether to normalize punctuation to the target Chinese writing style.
+    /// * `punctuation` - Apply the final quote mapping. `“”` → `「」` and `‘’` → `『』`.
     ///
     /// # Returns
     ///
@@ -2605,15 +2655,15 @@ impl OpenCC {
     ///
     /// This corresponds to the OpenCC configuration **`hk2t`**, applying the reverse
     /// transformation using:
-    /// - Hong-Kong–specific reverse phrase mappings (`hk_variants_rev_phrases`)
+    /// - Hong Kong reverse variant phrases (`hk_variants_rev_phrases`)
     /// - Reverse character-level mappings (`hk_variants_rev`)
     ///
-    /// Phrase segmentation is applied before replacement.
+    /// Segmentation precedes lookup. [`Self::hk2tp`] also reverses Hong Kong vocabulary.
     ///
     /// # Arguments
     ///
     /// * `input` - UTF-8 Hong Kong Traditional Chinese text.
-    /// * `punctuation` - Whether to normalize punctuation to the target Chinese writing style.
+    /// * `punctuation` - Apply the final quote mapping. `“”` → `「」` and `‘’` → `『』`.
     pub fn hk2t(&self, input: &str, punctuation: bool) -> String {
         let dict_refs = [
             &self.dictionary.hk_variants_rev_phrases,
@@ -2628,7 +2678,7 @@ impl OpenCC {
     }
 
     /// Converts Hong Kong Traditional Chinese (HK) to **Standard Traditional
-    /// Chinese with phrase normalization (HK→TP)**.
+    /// Chinese with reverse vocabulary mappings (HK→TP)**.
     ///
     /// This corresponds to the **`hk2tp`** configuration. It segments the input
     /// once and applies these dictionaries in precedence order:
@@ -2637,14 +2687,14 @@ impl OpenCC {
     /// 2. `hk_variants_rev`
     /// 3. `hk_phrases_rev`
     ///
-    /// The first matching dictionary wins. A replacement is emitted directly and
+    /// For the same key, the first matching dictionary wins. A replacement
     /// is not passed through the remaining dictionaries, avoiding a second
-    /// segmentation and conversion round. Punctuation is normalized to the target Chinese writing style when requested.
+    /// segmentation and conversion round. Quote conversion runs last.
     ///
     /// # Arguments
     ///
     /// * `input` - UTF-8 Hong Kong Traditional Chinese text.
-    /// * `punctuation` - Whether to normalize punctuation to the target Chinese writing style.
+    /// * `punctuation` - Apply the final quote mapping. `“”` → `「」` and `‘’` → `『』`.
     ///
     /// # Returns
     ///
@@ -2673,17 +2723,17 @@ impl OpenCC {
     /// Converts Traditional Chinese (T) text to **Japanese Shinjitai (T→JP)**.
     ///
     /// This corresponds to the OpenCC configuration **`t2jp`**, applying the
-    /// Japanese character-variant set (“Shinjitai”).
+    /// `jps_characters_rev` mapping. For packs older than schema 3, an empty
+    /// reverse table selects the legacy Japanese variants instead.
     ///
     /// Phrase-level segmentation is performed.
     ///
     /// # Arguments
     ///
     /// * `input` - UTF-8 Traditional Chinese text.
-    /// * `punctuation` - Whether to normalize punctuation to the target Chinese writing style.
+    /// * `punctuation` - Apply the final quote mapping. `“”` → `「」` and `‘’` → `『』`.
     ///
-    /// Note that this is **not a Japanese translation**—only character forms are
-    /// converted.
+    /// This maps written forms without translating the text.
     ///
     /// # Example
     /// ```
@@ -2709,18 +2759,19 @@ impl OpenCC {
 
     /// Converts **Japanese Shinjitai (JP)** text back to **Traditional Chinese (T)**.
     ///
-    /// This corresponds to the OpenCC configuration **`jp2t`**, performing a
-    /// reverse transformation of:
+    /// This corresponds to the OpenCC configuration **`jp2t`**, checking these
+    /// mappings in order:
     ///
     /// - Japanese phrase-level variants (`jps_phrases`)
-    /// - Japanese character simplifications (`jps_characters`)
+    /// - Shinjitai-to-Traditional character mappings (`jps_characters`)
     ///
-    /// Phrase-level segmentation is applied.
+    /// Jieba segments once. For packs older than schema 3, a nonempty
+    /// legacy reverse Japanese variant table has lowest priority.
     ///
     /// # Arguments
     ///
     /// * `input` - UTF-8 Japanese Shinjitai text.
-    /// * `punctuation` - Whether to normalize punctuation to the target Chinese writing style.
+    /// * `punctuation` - Apply the final quote mapping. `“”` → `「」` and `‘’` → `『』`.
     ///
     /// # Example
     /// ```
@@ -2846,23 +2897,30 @@ impl OpenCC {
     /// For Rust callers, using [`convert_with_config`] with the strongly-typed
     /// [`OpenccConfig`] enum is recommended to avoid string parsing.
     ///
+    /// Each round uses the [`OpenCC`] matching rules. With `punctuation` enabled,
+    /// `t2s`, `tw2s`, `tw2sp`, `hk2s` and `hk2sp` convert corner quotes to curly
+    /// quotes. All other modes, including both Japanese directions, convert
+    /// curly quotes to corner quotes. With `false` the final quote pass is skipped.
+    ///
     /// # Arguments
     ///
     /// * `input` - The UTF-8 text to convert.
-    /// * `config` - Conversion configuration (case-insensitive). Supported values:
+    /// * `config` - Bare configuration name, ASCII case-insensitive, without
+    ///   surrounding whitespace or a `.json` suffix. Regional modes ending in
+    ///   `p` add vocabulary preferences to character and phrase variants.
     ///
     ///   - `"s2t"`   — Simplified → Traditional
     ///   - `"s2tw"`  — Simplified → Taiwan Traditional
-    ///   - `"s2twp"` — Simplified → Taiwan Traditional (phrase-level refinement)
+    ///   - `"s2twp"` — Simplified → Taiwan Traditional (regional vocabulary)
     ///   - `"s2hk"`  — Simplified → Hong Kong Traditional
     ///   - `"s2hkp"` — Simplified → Hong Kong Traditional (phrase preferences)
     ///   - `"t2s"`   — Traditional → Simplified
     ///   - `"t2tw"`  — Traditional → Taiwan Traditional
-    ///   - `"t2twp"` — Traditional → Taiwan Traditional (phrase-level refinement)
+    ///   - `"t2twp"` — Traditional → Taiwan Traditional (regional vocabulary)
     ///   - `"t2hk"`  — Traditional → Hong Kong Traditional
     ///   - `"t2hkp"` — Traditional → Hong Kong Traditional (phrase preferences)
     ///   - `"tw2s"`  — Taiwan Traditional → Simplified
-    ///   - `"tw2sp"` — Taiwan Traditional → Simplified (phrase-level refinement)
+    ///   - `"tw2sp"` — Taiwan Traditional → Simplified (regional vocabulary)
     ///   - `"tw2t"`  — Taiwan Traditional → Standard Traditional
     ///   - `"tw2tp"` — Taiwan Traditional → Standard Traditional (phrase refinement)
     ///   - `"hk2s"`  — Hong Kong Traditional → Simplified
@@ -2872,7 +2930,7 @@ impl OpenCC {
     ///   - `"jp2t"`  — Japanese Shinjitai → Traditional Chinese
     ///   - `"t2jp"`  — Traditional Chinese → Japanese Shinjitai
     ///
-    /// * `punctuation` - Whether to normalize punctuation to the target Chinese writing style.
+    /// * `punctuation` - Enable the final quote pass described above.
     ///
     /// # Returns
     ///
@@ -2893,6 +2951,10 @@ impl OpenCC {
     ///
     /// let traditional = opencc.convert("“春眠不觉晓，处处闻啼鸟。”", "s2t", true);
     /// let taiwanese = opencc.convert("“春眠不觉晓，处处闻啼鸟。”", "s2tw", true);
+    ///
+    /// assert_eq!(traditional, "「春眠不覺曉，處處聞啼鳥。」");
+    /// assert_eq!(taiwanese, traditional);
+    /// assert_eq!(opencc.convert("鼠标", "S2TWP", false), "滑鼠");
     ///
     /// let invalid = opencc.convert("“春眠不觉晓，处处闻啼鸟。”", "unknown", true);
     /// assert_eq!(invalid, "Invalid config: unknown");
@@ -2917,8 +2979,8 @@ impl OpenCC {
     /// # Arguments
     ///
     /// * `input` - UTF-8 text to convert.
-    /// * `config_id` - Conversion configuration.
-    /// * `punctuation` - Whether to normalize punctuation to the target Chinese writing style.
+    /// * `config_id` - Typed selection of the pipeline described in [`Self::convert`].
+    /// * `punctuation` - Enable the final quote pass described in [`Self::convert`].
     ///
     /// # Example
     ///
@@ -2961,9 +3023,11 @@ impl OpenCC {
 
     /// Checks the type of Chinese text (Simplified, Traditional, or Other).
     ///
-    /// This helper function analyzes the input string and determines whether it is written in Simplified Chinese,
-    /// Traditional Chinese, or neither. It does so by stripping non-Chinese characters, truncating to a maximum
-    /// of 200 bytes (without splitting UTF-8 characters), and comparing the result to its converted forms.
+    /// Takes a UTF-8 prefix of at most 1000 bytes, removes printable ASCII,
+    /// ASCII whitespace and `著`, then takes at most 200 bytes of the remainder.
+    /// Other punctuation and non-Chinese text can consume the sample budget.
+    /// Both cuts respect character boundaries. Only character mappings are tested.
+    /// Traditional-to-Simplified changes take precedence for mixed text.
     ///
     /// # Arguments
     ///
@@ -2972,9 +3036,9 @@ impl OpenCC {
     /// # Returns
     ///
     /// An `i32` code indicating the type of Chinese text:
-    /// - `2`: Simplified Chinese
-    /// - `1`: Traditional Chinese
-    /// - `0`: Other or undetermined
+    /// - `1`: Traditional if `ts_characters` changes the sample.
+    /// - `2`: Simplified if only `st_characters` changes it.
+    /// - `0`: Empty, unchanged or undetermined.
     ///
     /// # Examples
     ///
@@ -2983,6 +3047,9 @@ impl OpenCC {
     /// assert_eq!(opencc.zho_check("“春眠不觉晓，处处闻啼鸟。”"), 2);
     /// assert_eq!(opencc.zho_check("「春眠不覺曉，處處聞啼鳥。」"), 1);
     /// assert_eq!(opencc.zho_check("Hello World!"), 0);
+    /// assert_eq!(opencc.zho_check("汉漢"), 1);
+    /// assert_eq!(opencc.zho_check(&("a".repeat(1000) + "漢")), 0);
+    /// assert_eq!(opencc.zho_check(&("。".repeat(67) + "漢")), 0);
     /// ```
     pub fn zho_check(&self, input: &str) -> i32 {
         if input.is_empty() {
@@ -3045,12 +3112,17 @@ impl OpenCC {
     ///
     /// TextRank is a graph-based algorithm that ranks words based on co-occurrence.
     /// This method segments the input, builds a co-occurrence graph, and returns the
-    /// top N keywords with the highest scores.
+    /// highest-scoring keywords.
+    ///
+    /// Requires the default-enabled `keywords` feature. Jieba segments with HMM disabled.
+    /// Candidates need at least two Unicode scalar values. Jieba excludes built-in
+    /// English stop words case-insensitively. TextRank considers the next four
+    /// positions in a five-token window, counting rejected tokens toward its span.
     ///
     /// # Arguments
     ///
-    /// * `text` - Input text to extract keywords from.
-    /// * `topk` - Maximum number of keywords to return.
+    /// * `input` - Text to segment after removing CR and LF without inserting spaces.
+    /// * `top_k` - Maximum number of distinct keywords. Zero returns an empty vector.
     ///
     /// # Returns
     ///
@@ -3059,6 +3131,7 @@ impl OpenCC {
     /// # Example
     /// ```
     /// let opencc = opencc_jieba_rs::OpenCC::new();
+    /// assert!(opencc.keyword_extract_textrank("自然语言处理", 0).is_empty());
     /// let keywords = opencc.keyword_extract_textrank("自然语言处理和机器学习", 5);
     /// println!("{:?}", keywords);
     /// ```
@@ -3072,17 +3145,21 @@ impl OpenCC {
     /// to rank keywords based on co-occurrence relationships. It optionally filters
     /// candidate words by part-of-speech (POS) tags before ranking.
     ///
+    /// Requires the default-enabled `keywords` feature. Jieba segments with HMM disabled.
+    /// Candidates need at least two Unicode scalar values. Jieba excludes built-in
+    /// English stop words case-insensitively. TextRank considers the next four
+    /// positions in a five-token window, counting rejected tokens toward its span.
+    ///
     /// # Arguments
     ///
-    /// * `input` - Input text to extract keywords from.
-    /// * `top_k` - Maximum number of keywords to return.
-    /// * `allowed_pos` - Optional slice of POS tags used to filter candidates.
-    ///   For example: `Some(&["n", "nr", "ns", "v"])`.
-    ///   - `None` means no POS filtering (all words are considered).
+    /// * `input` - Text to segment after removing CR and LF without inserting spaces.
+    /// * `top_k` - Maximum number of distinct keywords. Zero returns an empty vector.
+    /// * `allowed_pos` - Match POS tags exactly. See [`POS_KEYWORDS`](crate::POS_KEYWORDS).
+    ///   `None` and `Some(&[])` disable POS filtering. Length and stop-word checks still apply.
     ///
     /// # Returns
     ///
-    /// A `Vec<String>` containing the top keywords sorted by importance.
+    /// A `Vec<String>` of distinct keywords in descending score order.
     ///
     /// # Example
     /// ```
@@ -3109,7 +3186,7 @@ impl OpenCC {
     ///   - `"nt"` (organization)
     ///   - `"v"`  (verb)
     ///
-    /// - For best results, restrict to content words (e.g., nouns and verbs).
+    /// - Use [`POS_KEYWORDS`](crate::POS_KEYWORDS) for a preset of noun and verb tags.
     ///
     /// # See also
     ///
@@ -3136,28 +3213,35 @@ impl OpenCC {
 
     /// Returns weighted keywords using the TextRank algorithm.
     ///
-    /// This method segments and ranks words based on TextRank and returns
-    /// a list of keyword-weight pairs as [`Keyword`] objects.
+    /// Requires the default-enabled `keywords` feature. Jieba segments with HMM disabled.
+    /// Candidates need at least two Unicode scalar values. Jieba excludes built-in
+    /// English stop words case-insensitively. TextRank considers the next four
+    /// positions in a five-token window, counting rejected tokens toward its span.
     ///
     /// # Arguments
     ///
-    /// * `text` - The input text to analyze.
-    /// * `topk` - Number of top keywords to return.
+    /// * `input` - Text to segment after removing CR and LF without inserting spaces.
+    /// * `top_k` - Maximum number of distinct keywords. Zero returns an empty vector.
     ///
     /// # Returns
     ///
-    /// A `Vec<Keyword>` — each keyword has `.keyword` and `.weight` fields.
+    /// Results are ordered by descending score. Each [`Keyword`](crate::Keyword)
+    /// contains the extracted word (`keyword`), its TextRank score (`weight`)
+    /// and its POS `tag` even without POS filtering.
+    /// Scores rank results within this input. They are not probabilities or
+    /// directly comparable across algorithms.
     ///
     /// # Example
     /// ```
     /// let opencc = opencc_jieba_rs::OpenCC::new();
     /// let weighted = opencc.keyword_weight_textrank("自然语言处理和机器学习", 5);
+    /// assert!(!weighted.is_empty());
+    /// assert!(weighted.iter().all(|kw| !kw.tag.is_empty()));
     /// for kw in weighted {
-    ///     println!("{}: {}", kw.keyword, kw.weight);
+    ///     println!("{} [{}]: {}", kw.keyword, kw.tag, kw.weight);
     /// }
     /// ```
     ///
-    /// [`Keyword`]: crate::Keyword
     pub fn keyword_weight_textrank(&self, input: &str, top_k: usize) -> Vec<Keyword> {
         keyword::keyword_weight_textrank_internal(&self.jieba, input, top_k, None)
     }
@@ -3167,15 +3251,25 @@ impl OpenCC {
     /// This method behaves the same as [`Self::keyword_weight_textrank`], but allows filtering
     /// by part-of-speech (POS) tags.
     ///
+    /// Requires the default-enabled `keywords` feature. Jieba segments with HMM disabled.
+    /// Candidates need at least two Unicode scalar values. Jieba excludes built-in
+    /// English stop words case-insensitively. TextRank considers the next four
+    /// positions in a five-token window, counting rejected tokens toward its span.
+    ///
     /// # Arguments
     ///
-    /// * `text` - The input text to analyze.
-    /// * `topk` - Number of top keywords to return.
-    /// * `allowed_pos` - Optional slice of POS tags (e.g. `Some(&["n", "nr", "v"])`).
+    /// * `input` - Text to segment after removing CR and LF without inserting spaces.
+    /// * `top_k` - Maximum number of distinct keywords. Zero returns an empty vector.
+    /// * `allowed_pos` - Match POS tags exactly. See [`POS_KEYWORDS`](crate::POS_KEYWORDS).
+    ///   `None` and `Some(&[])` disable POS filtering. Length and stop-word checks still apply.
     ///
     /// # Returns
     ///
-    /// A `Vec<Keyword>` — each keyword has `.keyword` and `.weight` fields.
+    /// Results are ordered by descending score. Each [`Keyword`](crate::Keyword)
+    /// contains the extracted word (`keyword`), its TextRank score (`weight`)
+    /// and its POS `tag` even without POS filtering.
+    /// Scores rank results within this input. They are not probabilities or
+    /// directly comparable across algorithms.
     ///
     /// # Example
     /// ```
@@ -3186,7 +3280,8 @@ impl OpenCC {
     ///     Some(&["n", "nr", "v"]),
     /// );
     /// for kw in weighted {
-    ///     println!("{}: {}", kw.keyword, kw.weight);
+    ///     assert!(["n", "nr", "v"].contains(&kw.tag.as_str()));
+    ///     println!("{} [{}]: {}", kw.keyword, kw.tag, kw.weight);
     /// }
     /// ```
     ///
@@ -3203,13 +3298,17 @@ impl OpenCC {
 
     /// Extracts top keywords using the TF-IDF algorithm.
     ///
-    /// This method uses Jieba's internal IDF table and segmentation to rank keywords
-    /// based on term frequency-inverse document frequency.
+    /// TF-IDF combines term frequency with inverse document frequency.
+    ///
+    /// Requires the default-enabled `keywords` feature. Jieba segments with HMM disabled.
+    /// Candidates need at least two Unicode scalar values. Jieba excludes built-in
+    /// English stop words case-insensitively. TF-IDF multiplies relative frequency
+    /// among accepted tokens by bundled IDF, using the median IDF for unknown terms.
     ///
     /// # Arguments
     ///
-    /// * `text` - Input text to analyze.
-    /// * `topk` - Maximum number of keywords to return.
+    /// * `input` - Text to segment after removing CR and LF without inserting spaces.
+    /// * `top_k` - Maximum number of distinct keywords. Zero returns an empty vector.
     ///
     /// # Returns
     ///
@@ -3218,6 +3317,7 @@ impl OpenCC {
     /// # Example
     /// ```
     /// let opencc = opencc_jieba_rs::OpenCC::new();
+    /// assert!(opencc.keyword_extract_tfidf("THE and 我", 5).is_empty());
     /// let keywords = opencc.keyword_extract_tfidf("深度学习正在改变人工智能", 5);
     /// println!("{:?}", keywords);
     /// ```
@@ -3231,17 +3331,21 @@ impl OpenCC {
     /// TF-IDF (Term Frequency–Inverse Document Frequency) scores. It optionally
     /// filters candidate words by part-of-speech (POS) tags before ranking.
     ///
+    /// Requires the default-enabled `keywords` feature. Jieba segments with HMM disabled.
+    /// Candidates need at least two Unicode scalar values. Jieba excludes built-in
+    /// English stop words case-insensitively. TF-IDF multiplies relative frequency
+    /// among accepted tokens by bundled IDF, using the median IDF for unknown terms.
+    ///
     /// # Arguments
     ///
-    /// * `input` - Input text to extract keywords from.
-    /// * `top_k` - Maximum number of keywords to return.
-    /// * `allowed_pos` - Optional slice of POS tags used to filter candidates.
-    ///   For example: `Some(&["n", "nr", "ns", "v"])`.
-    ///   - `None` means no POS filtering (all words are considered).
+    /// * `input` - Text to segment after removing CR and LF without inserting spaces.
+    /// * `top_k` - Maximum number of distinct keywords. Zero returns an empty vector.
+    /// * `allowed_pos` - Match POS tags exactly. See [`POS_KEYWORDS`](crate::POS_KEYWORDS).
+    ///   `None` and `Some(&[])` disable POS filtering. Length and stop-word checks still apply.
     ///
     /// # Returns
     ///
-    /// A `Vec<String>` containing the top keywords sorted by importance.
+    /// A `Vec<String>` of distinct keywords in descending score order.
     ///
     /// # Example
     /// ```
@@ -3268,9 +3372,7 @@ impl OpenCC {
     ///   - `"nt"` (organization)
     ///   - `"v"`  (verb)
     ///
-    /// - TF-IDF favors words that are frequent in the input text but less common
-    ///   across the corpus, making it suitable for keyword extraction in
-    ///   domain-specific or technical text.
+    /// - For missing terms, TF-IDF uses the median IDF from the embedded table.
     ///
     /// # See also
     ///
@@ -3291,30 +3393,35 @@ impl OpenCC {
 
     /// Returns weighted keywords using the TF-IDF algorithm.
     ///
-    /// This method segments the input and ranks keywords by TF-IDF weight, returning
-    /// structured keyword objects with their scores.
+    /// Requires the default-enabled `keywords` feature. Jieba segments with HMM disabled.
+    /// Candidates need at least two Unicode scalar values. Jieba excludes built-in
+    /// English stop words case-insensitively. TF-IDF multiplies relative frequency
+    /// among accepted tokens by bundled IDF, using the median IDF for unknown terms.
     ///
     /// # Arguments
     ///
-    /// * `text` - The input text to analyze.
-    /// * `topk` - Number of top keywords to return.
+    /// * `input` - Text to segment after removing CR and LF without inserting spaces.
+    /// * `top_k` - Maximum number of distinct keywords. Zero returns an empty vector.
     ///
     /// # Returns
     ///
-    /// A `Vec<jieba_rs::Keyword>`, each with:
-    /// - `keyword`: The extracted word.
-    /// - `weight`: The TF-IDF score representing word importance.
+    /// Results are ordered by descending score. Each [`Keyword`](crate::Keyword)
+    /// contains the extracted word (`keyword`), its TF-IDF score (`weight`)
+    /// and its POS `tag` even without POS filtering.
+    /// Scores rank results within this input. They are not probabilities or
+    /// directly comparable across algorithms.
     ///
     /// # Example
     /// ```
     /// let opencc = opencc_jieba_rs::OpenCC::new();
     /// let weighted = opencc.keyword_weight_tfidf("深度学习正在改变人工智能", 5);
+    /// assert!(!weighted.is_empty());
+    /// assert!(weighted.windows(2).all(|pair| pair[0].weight >= pair[1].weight));
     /// for kw in weighted {
-    ///     println!("{}: {}", kw.keyword, kw.weight);
+    ///     println!("{} [{}]: {}", kw.keyword, kw.tag, kw.weight);
     /// }
     /// ```
     ///
-    /// [`Keyword`]: crate::Keyword
     pub fn keyword_weight_tfidf(&self, input: &str, top_k: usize) -> Vec<Keyword> {
         keyword::keyword_weight_tfidf_internal(&self.jieba, input, top_k, None)
     }
@@ -3324,28 +3431,42 @@ impl OpenCC {
     /// This method behaves the same as [`Self::keyword_weight_tfidf`], but allows filtering
     /// by part-of-speech (POS) tags.
     ///
+    /// Requires the default-enabled `keywords` feature. Jieba segments with HMM disabled.
+    /// Candidates need at least two Unicode scalar values. Jieba excludes built-in
+    /// English stop words case-insensitively. TF-IDF multiplies relative frequency
+    /// among accepted tokens by bundled IDF, using the median IDF for unknown terms.
+    ///
     /// # Arguments
     ///
-    /// * `text` - The input text to analyze.
-    /// * `topk` - Number of top keywords to return.
-    /// * `allowed_pos` - Optional slice of POS tags (e.g. `Some(&["n", "nr", "v"])`).
+    /// * `input` - Text to segment after removing CR and LF without inserting spaces.
+    /// * `top_k` - Maximum number of distinct keywords. Zero returns an empty vector.
+    /// * `allowed_pos` - Match POS tags exactly. See [`POS_KEYWORDS`](crate::POS_KEYWORDS).
+    ///   `None` and `Some(&[])` disable POS filtering. Length and stop-word checks still apply.
     ///
     /// # Returns
     ///
-    /// A `Vec<jieba_rs::Keyword>`, each with:
-    /// - `keyword`: The extracted word.
-    /// - `weight`: The TF-IDF score representing word importance.
+    /// Results are ordered by descending score. Each [`Keyword`](crate::Keyword)
+    /// contains the extracted word (`keyword`), its TF-IDF score (`weight`)
+    /// and its POS `tag` even without POS filtering.
+    /// Scores rank results within this input. They are not probabilities or
+    /// directly comparable across algorithms.
     ///
     /// # Example
     /// ```
     /// let opencc = opencc_jieba_rs::OpenCC::new();
+    /// let input = "深度学习正在改变人工智能";
+    /// assert_eq!(
+    ///     opencc.keyword_weight_tfidf_pos(input, 5, Some(&[])),
+    ///     opencc.keyword_weight_tfidf_pos(input, 5, None),
+    /// );
     /// let weighted = opencc.keyword_weight_tfidf_pos(
-    ///     "深度学习正在改变人工智能",
+    ///     input,
     ///     5,
     ///     Some(&["n", "nr", "v"]),
     /// );
     /// for kw in weighted {
-    ///     println!("{}: {}", kw.keyword, kw.weight);
+    ///     assert!(["n", "nr", "v"].contains(&kw.tag.as_str()));
+    ///     println!("{} [{}]: {}", kw.keyword, kw.tag, kw.weight);
     /// }
     /// ```
     ///
@@ -3367,8 +3488,7 @@ impl OpenCC {
     /// It performs an optional Unicode compatibility normalization pre-pass and
     /// does not change this [`OpenCC`] instance, the selected OpenCC config,
     /// conversion dictionaries, segmentation behavior, script detection, or
-    /// punctuation
-    /// conversion.
+    /// punctuation conversion.
     ///
     /// Use this before [`OpenCC::convert`] or [`OpenCC::convert_with_config`]
     /// when input may contain CJK Compatibility Ideographs such as `金` and you
@@ -3433,8 +3553,8 @@ impl OpenCC {
     /// assert_eq!(cc.normalize_compat_extended("金庸"), "金庸");
     /// ```
     ///
-    /// The extended table is applied together with the built-in compatibility
-    /// ideograph table:
+    /// Each scalar is mapped once. A changed compatibility ideograph takes
+    /// precedence over a curated mapping for the same input scalar.
     ///
     /// ```rust
     /// use opencc_jieba_rs::OpenCC;
@@ -3471,8 +3591,8 @@ impl OpenCC {
     /// crate's curated Unicode normalization rules without also normalizing
     /// characters from the CJK Compatibility Ideographs blocks.
     ///
-    /// The mapping table contains only one-Unicode-scalar-to-one-Unicode-scalar
-    /// replacements. Unmapped characters are copied unchanged, and this method
+    /// Each mapping replaces one Unicode scalar with one other scalar.
+    /// Unmapped characters pass through. This method
     /// does not modify this [`OpenCC`] instance or participate in OpenCC
     /// dictionary conversion.
     ///
@@ -3506,7 +3626,8 @@ impl OpenCC {
 
     // DeTofu
 
-    /// Converts non-BMP CJK extension characters to display-safe fallbacks.
+    /// Replaces mapped CJK extension characters with display fallbacks.
+    /// Unmapped characters pass through. Glyph coverage depends on the font.
     ///
     /// This is a convenience wrapper around the internal DeTofu implementation. It is intended
     /// for environments with incomplete rare-character font coverage, such as
@@ -3521,7 +3642,7 @@ impl OpenCC {
     /// For converted text, apply DeTofu after [`OpenCC::convert`] or
     /// [`OpenCC::convert_with_config`].
     ///
-    /// The `level` parameter controls which CJK Extension blocks are replaced:
+    /// `level` selects eligible mappings by extension label (B through I):
     ///
     /// - `ExtB` → ExtB and above
     /// - `ExtC` → ExtC and above
@@ -3559,7 +3680,7 @@ impl OpenCC {
     /// assert_eq!(safe, "骖騑");
     /// ```
     ///
-    /// Combine OpenCC conversion and DeTofu for tofu-safe display output:
+    /// Apply DeTofu to the converted text for display:
     ///
     /// ```rust
     /// use opencc_jieba_rs::{DetofuLevel, OpenCC};
@@ -3580,14 +3701,11 @@ impl OpenCC {
         detofu::detofu(text, level)
     }
 
-    /// Converts built-in non-BMP CJK extension characters into
-    /// display-compatible fallback characters and appends the result to
-    /// `output`.
+    /// Appends the result of [`Self::detofu`] to `output`.
     ///
-    /// This is the allocation-reuse counterpart of [`OpenCC::detofu`].
     /// The built-in DeTofu table is initialized once and shared across calls.
     ///
-    /// The function appends to `output`; it does not clear existing contents.
+    /// The function appends to `output` and grows its capacity if necessary.
     /// Call [`String::clear`] first when reusing a buffer for an independent
     /// result.
     ///
@@ -3601,11 +3719,14 @@ impl OpenCC {
     /// use opencc_jieba_rs::{DetofuLevel, OpenCC};
     ///
     /// let cc = OpenCC::new();
-    /// let mut output = String::new();
+    /// let mut output = String::from("結果：");
     ///
     /// cc.detofu_into("骖𬴂", DetofuLevel::ExtB, &mut output);
     ///
-    /// assert_eq!(output, "骖騑");
+    /// assert_eq!(output, "結果：骖騑");
+    /// output.clear();
+    /// cc.detofu_into("普通文字", DetofuLevel::ExtB, &mut output);
+    /// assert_eq!(output, "普通文字");
     /// ```
     pub fn detofu_into(&self, input: &str, level: DetofuLevel, output: &mut String) {
         detofu::detofu_into(input, level, output);
@@ -3615,12 +3736,14 @@ impl OpenCC {
     /// mappings plus a user-supplied fallback file.
     ///
     /// Custom mappings are merged with the built-in table. If the same tofu-risk
-    /// character exists in both sources, the custom file takes precedence.
+    /// character exists in both sources, the last eligible custom entry wins.
+    /// Entries below `level` are skipped. See [`DetofuMap::with_custom_file`]
+    /// for parsing and I/O errors.
     ///
-    /// The file format is UTF-8 text with one mapping per line:
+    /// The file format is UTF-8 text with tab-separated fields:
     ///
     /// ```text
-    /// 𣭲    氄    B
+    /// 𣭲	氄	B
     /// ```
     ///
     /// Format:
@@ -3629,8 +3752,7 @@ impl OpenCC {
     /// tofu_char<TAB>fallback_char<TAB>extension
     /// ```
     ///
-    /// The extension column accepts either the compact form (`B`–`I`) or the
-    /// legacy form (`ExtB`–`ExtI`).
+    /// The extension column accepts the same labels as [`DetofuLevel::parse`].
     ///
     /// Lines beginning with `#` and blank lines are ignored.
     ///
@@ -3668,7 +3790,7 @@ impl OpenCC {
     /// character exists in both sources, the custom pair takes precedence.
     ///
     /// Unlike custom fallback files, direct pairs do not carry an extension column,
-    /// so they are always added to the selected map.
+    /// so they apply regardless of `level`, even to BMP characters. The last pair wins.
     ///
     /// # Example
     ///
@@ -3732,12 +3854,12 @@ impl Default for OpenCC {
 ///
 /// # Arguments
 ///
-/// * `sv` - The input string slice.
+/// * `sv` - The input string slice. The result is capped at `sv.len()`.
 /// * `max_byte_count` - The maximum allowed byte count.
 ///
 /// # Returns
 ///
-/// The largest byte count less than or equal to `max_byte_count` that does not split a UTF-8 character.
+/// The largest character boundary at or below `min(sv.len(), max_byte_count)`.
 ///
 /// # Examples
 ///

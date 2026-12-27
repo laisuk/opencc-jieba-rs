@@ -219,7 +219,7 @@ pub struct CustomDictSpec {
     /// Target conversion dictionary slot.
     pub slot: DictSlot,
 
-    /// `(source, target)` conversion pairs.
+    /// Ordered `(source, target)` mappings. Later duplicates replace earlier values.
     pub pairs: Vec<(String, String)>,
 
     /// Append or replace behavior for the target slot.
@@ -235,8 +235,8 @@ pub struct CustomDictSpec {
 /// ```
 ///
 /// Multiple files are read and applied in the supplied order. The runtime
-/// implementation should parse the files into pairs and reuse the same
-/// post-load application path as [`CustomDictSpec`].
+/// loader validates all pairs before applying any changes. See
+/// [`crate::OpenCC::load_custom_dict_files`] for parsing and precedence.
 #[derive(Debug, Clone)]
 pub struct CustomDictFileSpec<P = std::path::PathBuf>
 where
@@ -245,7 +245,8 @@ where
     /// Target conversion dictionary slot.
     pub slot: DictSlot,
 
-    /// Custom OpenCC-style dictionary files.
+    /// Files in application order. An empty list with [`CustomDictMode::Override`]
+    /// clears this slot when applied by [`crate::OpenCC::load_custom_dict_files`].
     pub files: Vec<P>,
 
     /// Append or replace behavior for the target slot.

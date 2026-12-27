@@ -105,17 +105,16 @@ impl TextRank {
 }
 
 impl Default for TextRank {
-    /// Creates TextRank with 5 Unicode Scalar Value spans
+    /// Uses a span of five segmented tokens including filtered positions.
     fn default() -> Self {
         TextRank::new(5, KeywordExtractConfigBuilder::default().build())
     }
 }
 
 impl KeywordExtract for TextRank {
-    /// Uses TextRank algorithm to extract the `top_k` keywords from `sentence`.
+    /// Returns at most `top_k` TextRank keywords from `sentence`.
     ///
-    /// If `allowed_pos` is not empty, then only terms matching those parts if
-    /// speech are considered.
+    /// A nonempty `allowed_pos` restricts candidates to matching POS tags.
     fn extract_keywords(
         &self,
         jieba: &Jieba,

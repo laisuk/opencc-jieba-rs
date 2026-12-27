@@ -9,6 +9,8 @@
 //! These implementations are used by the public [`OpenCC`](crate::OpenCC) API
 //! to provide keyword extraction with optional part-of-speech (POS) filtering.
 //!
+//! Available with the default-enabled `keywords` feature.
+//!
 //! # Features
 //!
 //! - Unified internal implementation for multiple keyword extraction methods
@@ -59,7 +61,7 @@
 
 use crate::jieba_rs::{Jieba, Keyword, KeywordExtract, TextRank, TfIdf};
 
-/// Keyword extraction algorithm.
+/// Keyword extraction algorithm available with the default-enabled `keywords` feature.
 ///
 /// Specifies which algorithm to use when extracting keywords from text.
 ///
@@ -93,16 +95,14 @@ use crate::jieba_rs::{Jieba, Keyword, KeywordExtract, TextRank, TfIdf};
 ///
 /// # Notes
 ///
-/// - `TextRank` is generally better for capturing semantic relationships
-///   in natural language text.
-/// - `TfIdf` is more suitable for domain-specific or technical content
-///   where term frequency is a strong signal.
+/// TextRank ranks candidates by token co-occurrence. TF-IDF weights term
+/// frequency using the bundled IDF table. The two scores use different scales.
 ///
 /// # See also
 ///
 /// - [`OpenCC::keyword_extract_textrank`](crate::OpenCC::keyword_extract_textrank)
 /// - [`OpenCC::keyword_extract_tfidf`](crate::OpenCC::keyword_extract_tfidf)
-/// - [`POS_KEYWORDS`](POS_KEYWORDS)
+/// - [`POS_KEYWORDS`]
 ///
 /// # Since
 /// v0.7.4
@@ -120,7 +120,7 @@ impl KeywordMethod {
     /// This function maps string identifiers (commonly used in CLI or FFI)
     /// to the corresponding keyword extraction method.
     ///
-    /// Supported values (case-insensitive):
+    /// Supported values (ASCII case-insensitive, without trimming):
     /// - `"textrank"` → [`KeywordMethod::TextRank`]
     /// - `"tfidf"` → [`KeywordMethod::TfIdf`]
     ///
@@ -169,8 +169,11 @@ impl KeywordMethod {
 
 /// Recommended part-of-speech (POS) tags for keyword extraction.
 ///
+/// Available with the default-enabled `keywords` feature. Pass `Some(POS_KEYWORDS)`
+/// to a POS-aware method to opt in. The list matches tags exactly.
+///
 /// This preset includes common **content-bearing words** such as nouns and verbs,
-/// which typically produce more meaningful keyword extraction results.
+/// including person, place and organization names.
 ///
 /// # Included POS tags
 ///
@@ -200,16 +203,13 @@ impl KeywordMethod {
 ///
 /// # Notes
 ///
-/// - This preset is designed to **filter out low-information tokens** such as
-///   adverbs, particles, and function words.
-/// - It generally improves keyword quality for:
-///   - news articles
-///   - general prose
-///   - technical documents
+/// The preset excludes tags outside the list, including `"a"` and `"eng"`.
+/// Length and stop-word checks still apply to matching tokens.
 ///
-/// - You may customize POS filters depending on your use case:
-///   - Add `"a"` for adjectives if descriptive terms are important
-///   - Remove `"v"` if only entities (nouns) are desired
+/// Customize POS filters to match your use case:
+///
+/// - Add `"a"` for adjectives if descriptive terms are important.
+/// - Keep only `"n"` for common nouns.
 ///
 /// # See also
 ///
@@ -233,7 +233,7 @@ pub const POS_KEYWORDS: &[&str] = &["n", "nr", "ns", "nt", "nz", "v", "vn"];
 /// * `top_k` - Maximum number of keywords to return.
 /// * `method` - Keyword extraction algorithm to use (e.g. `TextRank`, `TfIdf`).
 /// * `allowed_pos` - Optional slice of POS tags used to filter candidate words.
-///   - `None` means no filtering.
+///   - `None` and `Some(&[])` disable POS filtering only.
 ///   - `Some(&["n", "nr", ...])` restricts extraction to specific POS categories.
 ///
 /// # Returns
@@ -242,7 +242,7 @@ pub const POS_KEYWORDS: &[&str] = &["n", "nr", "ns", "nt", "nz", "v", "vn"];
 ///
 /// # Implementation notes
 ///
-/// - Newline characters are removed from the input before processing.
+/// - CR and LF are removed from the input before processing.
 /// - POS filters are borrowed directly by the underlying extractors.
 /// - This function centralizes shared logic for both TextRank and TF-IDF
 ///   keyword extraction, ensuring consistent behavior across all variants.
@@ -288,7 +288,7 @@ pub(crate) fn keyword_extract_internal(
 ///
 /// This function performs keyword extraction using TextRank and returns
 /// structured [`Keyword`] objects containing both the keyword string and
-/// its associated weight. It optionally applies part-of-speech (POS) filtering
+/// its score and POS tag. It optionally applies part-of-speech (POS) filtering
 /// to restrict candidate words.
 ///
 /// # Arguments
@@ -297,18 +297,19 @@ pub(crate) fn keyword_extract_internal(
 /// * `input` - Input text to analyze.
 /// * `top_k` - Maximum number of keywords to return.
 /// * `allowed_pos` - Optional slice of POS tags used to filter candidate words.
-///   - `None` means no filtering.
+///   - `None` and `Some(&[])` disable POS filtering only.
 ///   - `Some(&["n", "nr", ...])` restricts extraction to specific POS categories.
 ///
 /// # Returns
 ///
 /// A `Vec<Keyword>` where each element contains:
 /// - `keyword`: The extracted word.
+/// - `tag`: Its POS tag, also returned without POS filtering.
 /// - `weight`: The TextRank score representing its importance.
 ///
 /// # Implementation notes
 ///
-/// - Newline characters are removed from the input before processing.
+/// - CR and LF are removed from the input before processing.
 /// - POS filters are borrowed directly by the underlying extractors.
 /// - This function is shared by public APIs to avoid duplication and ensure
 ///   consistent behavior.
@@ -321,7 +322,7 @@ pub(crate) fn keyword_extract_internal(
 /// - [`OpenCC::keyword_weight_textrank`](crate::OpenCC::keyword_weight_textrank)
 /// - [`OpenCC::keyword_weight_textrank_pos`](crate::OpenCC::keyword_weight_textrank_pos)
 ///
-/// [`Keyword`]: https://docs.rs/jieba-rs/latest/jieba_rs/struct.Keyword.html
+/// [`Keyword`]: crate::Keyword
 ///
 /// # Since
 /// v0.7.4
@@ -343,7 +344,7 @@ pub(crate) fn keyword_weight_textrank_internal(
 ///
 /// This function performs keyword extraction using TF-IDF and returns
 /// structured [`Keyword`] objects containing both the keyword string and
-/// its associated weight. It optionally applies part-of-speech (POS) filtering
+/// its score and POS tag. It optionally applies part-of-speech (POS) filtering
 /// to restrict candidate words.
 ///
 /// # Arguments
@@ -352,18 +353,19 @@ pub(crate) fn keyword_weight_textrank_internal(
 /// * `input` - Input text to analyze.
 /// * `top_k` - Maximum number of keywords to return.
 /// * `allowed_pos` - Optional slice of POS tags used to filter candidate words.
-///   - `None` means no filtering.
+///   - `None` and `Some(&[])` disable POS filtering only.
 ///   - `Some(&["n", "nr", ...])` restricts extraction to specific POS categories.
 ///
 /// # Returns
 ///
 /// A `Vec<Keyword>` where each element contains:
 /// - `keyword`: The extracted word.
+/// - `tag`: Its POS tag, also returned without POS filtering.
 /// - `weight`: The TF-IDF score representing its importance.
 ///
 /// # Implementation notes
 ///
-/// - Newline characters are removed from the input before processing.
+/// - CR and LF are removed from the input before processing.
 /// - POS filters are borrowed directly by the underlying extractors.
 /// - This function is shared by public APIs to avoid duplication and ensure
 ///   consistent behavior.
@@ -376,7 +378,7 @@ pub(crate) fn keyword_weight_textrank_internal(
 /// - [`OpenCC::keyword_weight_tfidf`](crate::OpenCC::keyword_weight_tfidf)
 /// - [`OpenCC::keyword_weight_tfidf_pos`](crate::OpenCC::keyword_weight_tfidf_pos)
 ///
-/// [`Keyword`]: https://docs.rs/jieba-rs/latest/jieba_rs/struct.Keyword.html
+/// [`Keyword`]: crate::Keyword
 ///
 /// # Since
 /// v0.7.4

@@ -14,32 +14,37 @@
 /// # String parsing
 ///
 /// For convenience and backwards compatibility, configs can also be parsed from strings
-/// via `TryFrom<&str>` (case-insensitive), which powers [`crate::OpenCC::convert`].
+/// via `TryFrom<&str>` (ASCII case-insensitive), which powers [`crate::OpenCC::convert`].
 ///
 /// # Variants
+///
+/// All regional configurations apply variant mappings, including contextual
+/// phrase variants. A trailing `p` adds regional vocabulary. See
+/// [`crate::OpenCC::convert`] for quote directions and [`crate::OpenCC`] for
+/// lookup precedence.
 ///
 /// | Variant | Name   | Description                               | Punctuation parameter used? |
 /// |--------:|--------|-------------------------------------------|-----------------------------|
 /// | 1       | `S2t`  | Simplified → Traditional                   | ✅ (passed through)         |
 /// | 2       | `S2tw` | Simplified → Traditional (Taiwan)          | ✅                          |
-/// | 3       | `S2twp`| Simplified → Taiwan (with phrases)         | ✅                          |
+/// | 3       | `S2twp`| Simplified → Taiwan (regional vocabulary)         | ✅                          |
 /// | 4       | `S2hk` | Simplified → Hong Kong                     | ✅                          |
 /// | 5       | `T2s`  | Traditional → Simplified                   | ✅                          |
 /// | 6       | `T2tw` | Traditional → Taiwan                       | ✅                          |
-/// | 7       | `T2twp`| Traditional → Taiwan (with phrases)        | ✅                          |
+/// | 7       | `T2twp`| Traditional → Taiwan (regional vocabulary)        | ✅                          |
 /// | 8       | `T2hk` | Traditional → Hong Kong                    | ✅                          |
 /// | 9       | `Tw2s` | Taiwan → Simplified                        | ✅                          |
-/// | 10      | `Tw2sp`| Taiwan → Simplified (variant)              | ✅                          |
+/// | 10      | `Tw2sp`| Taiwan → Simplified (regional vocabulary)              | ✅                          |
 /// | 11      | `Tw2t` | Taiwan → Traditional                       | ✅                          |
-/// | 12      | `Tw2tp`| Taiwan → Traditional (variant)             | ✅                          |
+/// | 12      | `Tw2tp`| Taiwan → Traditional (regional vocabulary)             | ✅                          |
 /// | 13      | `Hk2s` | Hong Kong → Simplified                     | ✅                          |
 /// | 14      | `Hk2t` | Hong Kong → Traditional                    | ✅                          |
-/// | 15      | `Jp2t` | Japanese (Kanji variants) → Traditional    | ✅                          |
-/// | 16      | `T2jp` | Traditional → Japanese (Kanji variants)    | ✅                          |
-/// | 17      | `S2hkp`| Simplified → Hong Kong (with phrases)      | ✅                          |
-/// | 18      | `Hk2sp`| Hong Kong → Simplified (with phrases)      | ✅                          |
-/// | 19      | `T2hkp`| Traditional → Hong Kong (with phrases)     | ✅                          |
-/// | 20      | `Hk2tp`| Hong Kong → Traditional (with phrases)     | ✅                          |
+/// | 15      | `Jp2t` | Japanese Shinjitai → Traditional    | ✅                          |
+/// | 16      | `T2jp` | Traditional → Japanese Shinjitai    | ✅                          |
+/// | 17      | `S2hkp`| Simplified → Hong Kong (regional vocabulary)      | ✅                          |
+/// | 18      | `Hk2sp`| Hong Kong → Simplified (regional vocabulary)      | ✅                          |
+/// | 19      | `T2hkp`| Traditional → Hong Kong (regional vocabulary)     | ✅                          |
+/// | 20      | `Hk2tp`| Hong Kong → Traditional (regional vocabulary)     | ✅                          |
 ///
 /// # Since
 /// v0.7.3
@@ -49,13 +54,13 @@ pub enum OpenccConfig {
     /// Simplified Chinese → Traditional Chinese.
     S2t = 1,
 
-    /// Simplified Chinese → Traditional Chinese (Taiwan standard).
+    /// Simplified Chinese → Traditional Chinese (Taiwan variants).
     S2tw = 2,
 
-    /// Simplified Chinese → Traditional Chinese (Taiwan, with phrases).
+    /// Simplified Chinese → Traditional Chinese (Taiwan, regional vocabulary).
     S2twp = 3,
 
-    /// Simplified Chinese → Traditional Chinese (Hong Kong standard).
+    /// Simplified Chinese → Traditional Chinese (Hong Kong variants).
     S2hk = 4,
 
     /// Traditional Chinese → Simplified Chinese.
@@ -64,7 +69,7 @@ pub enum OpenccConfig {
     /// Traditional Chinese → Taiwan variant.
     T2tw = 6,
 
-    /// Traditional Chinese → Taiwan variant (with phrases).
+    /// Traditional Chinese → Taiwan variant (regional vocabulary).
     T2twp = 7,
 
     /// Traditional Chinese → Hong Kong variant.
@@ -73,13 +78,13 @@ pub enum OpenccConfig {
     /// Taiwan variant → Simplified Chinese.
     Tw2s = 9,
 
-    /// Taiwan variant → Simplified Chinese (with phrases).
+    /// Taiwan variant → Simplified Chinese (regional vocabulary).
     Tw2sp = 10,
 
     /// Taiwan variant → Traditional Chinese.
     Tw2t = 11,
 
-    /// Taiwan variant → Traditional Chinese (with phrases).
+    /// Taiwan variant → Traditional Chinese (regional vocabulary).
     Tw2tp = 12,
 
     /// Hong Kong variant → Simplified Chinese.
@@ -88,29 +93,29 @@ pub enum OpenccConfig {
     /// Hong Kong variant → Traditional Chinese.
     Hk2t = 14,
 
-    /// Japanese Kanji → Traditional Chinese.
+    /// Japanese Shinjitai → Traditional Chinese (phrases before characters).
     Jp2t = 15,
 
-    /// Traditional Chinese → Japanese Kanji.
+    /// Traditional Chinese → Japanese Shinjitai character forms.
     T2jp = 16,
 
-    /// Simplified Chinese → Hong Kong Traditional (with phrases).
+    /// Simplified Chinese → Hong Kong Traditional (regional vocabulary).
     S2hkp = 17,
 
-    /// Hong Kong Traditional → Simplified Chinese (with phrases).
+    /// Hong Kong Traditional → Simplified Chinese (regional vocabulary).
     Hk2sp = 18,
 
-    /// Traditional Chinese → Hong Kong Traditional (with phrases).
+    /// Traditional Chinese → Hong Kong Traditional (regional vocabulary).
     T2hkp = 19,
 
-    /// Hong Kong Traditional → Traditional Chinese (with phrases).
+    /// Hong Kong Traditional → Traditional Chinese (regional vocabulary).
     Hk2tp = 20,
 }
 
 impl TryFrom<&str> for OpenccConfig {
     /// Converts a configuration name into [`OpenccConfig`].
     ///
-    /// This conversion is **case-insensitive** and accepts the canonical
+    /// This conversion is **ASCII case-insensitive** and accepts the canonical
     /// OpenCC configuration identifiers (e.g. `"s2t"`, `"t2s"`).
     ///
     /// Internally this delegates to [`OpenccConfig::parse`].

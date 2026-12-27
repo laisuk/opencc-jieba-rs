@@ -1,13 +1,13 @@
 use std::{error, fmt, io};
 
-/// The Error type
+/// I/O and format errors from [`crate::Jieba`] dictionary loading and [`crate::HmmModel::load`].
 #[derive(Debug)]
 pub enum Error {
     /// I/O errors
     Io(io::Error),
-    /// Invalid entry in dictionary
+    /// Dictionary frequency failed to parse as `usize`.
     InvalidDictEntry(String),
-    /// Invalid HMM model
+    /// HMM model format error, with a diagnostic describing the invalid data.
     InvalidHmmModel(String),
 }
 

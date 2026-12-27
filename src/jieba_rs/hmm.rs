@@ -362,10 +362,8 @@ pub(crate) fn cut_with_allocated_memory<'a>(
     }
 }
 
-/// A runtime-loadable HMM model for custom segmentation.
-///
-/// This allows loading HMM parameters trained with `scripts/train_hmm.py`
-/// instead of using the compile-time embedded model.
+/// Custom segmentation HMM loaded with [`Self::load`] and installed via
+/// [`crate::Jieba::set_hmm_model`].
 #[derive(Debug, Clone)]
 pub struct HmmModel {
     initial_probs: [f64; NUM_STATES],
@@ -394,9 +392,18 @@ impl HmmParams for HmmModel {
 }
 
 impl HmmModel {
-    /// Load an HMM model from a reader in the `hmm.model` file format.
+    /// Loads a segmentation model from `reader` in `hmm.model` format.
     ///
-    /// The format is compatible with the output of `scripts/train_hmm.py`.
+    /// Blank and comment lines beginning with `#` after trimming are skipped.
+    /// The first five data lines each hold four whitespace-separated scores
+    /// (initial scores and four transition rows, in begin, end, middle, single
+    /// order). The next four contain comma-separated `character:score` emissions.
+    /// Later lines are ignored.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::JiebaError::Io`] for read errors or
+    /// [`crate::JiebaError::InvalidHmmModel`] for malformed data.
     pub fn load<R: BufRead>(reader: &mut R) -> Result<Self, Error> {
         let mut data_lines = Vec::new();
         let mut buf = String::new();
