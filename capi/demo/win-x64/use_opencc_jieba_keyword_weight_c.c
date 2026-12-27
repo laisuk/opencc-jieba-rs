@@ -42,7 +42,7 @@ int main() {
 
     // Perform segmentation and join with delimiter
     char **result_segments = opencc_jieba_keywords(instance, input, 10, "textrank");
-    char *join_result = opencc_jieba_join_str(result_segments, "/");
+    char *join_result = opencc_jieba_join_str((const char *const *)result_segments, "/");
     printf("Joined output: %s\n", join_result);
     opencc_jieba_free_string(join_result);
 

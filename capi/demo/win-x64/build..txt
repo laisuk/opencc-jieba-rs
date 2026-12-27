@@ -1,22 +1,17 @@
-C build command:
-gcc -o use_opencc_jieba_c use_opencc_jieba_c.c -I . -L . -l opencc_jieba_capi
-gcc -o use_opencc_jieba_keyword_weight_c use_opencc_jieba_keyword_weight_c.c -I . -L. -lopencc_jieba_capi
+Run from the repository root with 64-bit MinGW GCC and G++ on PATH.
+Build the C API first so each executable loads the adjacent release DLL:
+cargo +nightly build -Z build-std=std,panic_abort --locked --release -p opencc_jieba_capi --target x86_64-win7-windows-msvc
 
-C++ build command:
-g++ -o use_opencc_jieba_cpp use_opencc_jieba_cpp.cpp -I . -L. -lopencc_jieba_capi
-g++ -o use_opencc_jieba_cut use_opencc_jieba_cut.cpp -I . -L. -lopencc_jieba_capi
-g++ -o use_opencc_jieba_keyword_extract use_opencc_jieba_keyword_extract.cpp -I . -L. -lopencc_jieba_capi
-g++ -o use_opencc_jieba_keyword_weight use_opencc_jieba_keyword_weight.cpp -I . -L. -lopencc_jieba_capi
+C demos:
+gcc capi/demo/win-x64/use_opencc_jieba_keyword_weight_c.c -I capi/include -L target/x86_64-win7-windows-msvc/release -lopencc_jieba_capi -o target/x86_64-win7-windows-msvc/release/use_opencc_jieba_keyword_weight_c
+gcc capi/demo/win-x64/use_opencc_jieba_c.c -I capi/include -L target/x86_64-win7-windows-msvc/release -lopencc_jieba_capi -o target/x86_64-win7-windows-msvc/release/use_opencc_jieba_c
 
-=== Header-Only Include Test ===
-g++ -std=c++17 ^
-    UseOpenccJiebaHelper.cpp ^
-    -I . ^
-    -L . ^
-    -lopencc_jieba_capi ^
-    -o UseOpenccJiebaHelper
+C++17 demos:
+g++ -std=c++17 capi/demo/win-x64/use_opencc_jieba_keyword_weight.cpp -I capi/include -L target/x86_64-win7-windows-msvc/release -lopencc_jieba_capi -o target/x86_64-win7-windows-msvc/release/use_opencc_jieba_keyword_weight
+g++ -std=c++17 capi/demo/win-x64/use_opencc_jieba_keyword_extract.cpp -I capi/include -L target/x86_64-win7-windows-msvc/release -lopencc_jieba_capi -o target/x86_64-win7-windows-msvc/release/use_opencc_jieba_keyword_extract
+g++ -std=c++17 capi/demo/win-x64/use_opencc_jieba_cut.cpp -I capi/include -L target/x86_64-win7-windows-msvc/release -lopencc_jieba_capi -o target/x86_64-win7-windows-msvc/release/use_opencc_jieba_cut
+g++ -std=c++17 capi/demo/win-x64/use_opencc_jieba_cpp.cpp -I capi/include -L target/x86_64-win7-windows-msvc/release -lopencc_jieba_capi -o target/x86_64-win7-windows-msvc/release/use_opencc_jieba_cpp
 
-g++ -std=c++17 UseOpenccJiebaHelper.cpp -I . -L . -lopencc_jieba_capi -o UseOpenccJiebaHelper
-
+C++17 helper demo:
 g++ -std=c++17 capi/demo/win-x64/UseOpenccJiebaHelper.cpp -I capi/include -L target/x86_64-win7-windows-msvc/release -lopencc_jieba_capi -o target/x86_64-win7-windows-msvc/release/UseOpenccJiebaHelper
 target/x86_64-win7-windows-msvc/release/UseOpenccJiebaHelper

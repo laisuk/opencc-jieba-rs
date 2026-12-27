@@ -40,13 +40,13 @@ To add this crate to your project:
 cargo add opencc-jieba-rs
 ```
 
-The examples below target v0.9.1. Before publication, use a local checkout to
+The examples below target v0.9.2. Before publication, use a local checkout to
 try the release candidate; `cargo add` installs the latest published version.
 
-For v0.9.1, use the following dependency declaration in `Cargo.toml`:
+For v0.9.2, use the following dependency declaration in `Cargo.toml`:
 
 ```toml
-opencc-jieba-rs = "0.9.1"
+opencc-jieba-rs = "0.9.2"
 ```
 
 Use `opencc-jieba-rs` as a library:
@@ -136,10 +136,10 @@ To omit those APIs and the embedded IDF dictionary, use:
 
 ```toml
 [dependencies]
-opencc-jieba-rs = { version = "0.9.1", default-features = false }
+opencc-jieba-rs = { version = "0.9.2", default-features = false }
 ```
 
-Segmentation, POS tagging (`jieba_tag()`), user dictionaries, O`penCC` conversion,
+Segmentation, POS tagging (`jieba_tag()`), user dictionaries, OpenCC conversion,
 and custom conversion dictionaries remain available. The C API explicitly enables
 `keywords` to preserve all existing exported functions. Cargo features are additive;
 another dependency enabling `keywords` enables it for the shared library build.
@@ -551,7 +551,7 @@ The optional `dictionary-build` feature enables native `zstd` for pack compressi
 For pack-generation APIs in a Rust build tool, enable the feature explicitly:
 
 ```toml
-opencc-jieba-rs = { version = "0.9.1", features = ["dictionary-build"] }
+opencc-jieba-rs = { version = "0.9.2", features = ["dictionary-build"] }
 ```
 
 `dictionary_build` reads plaintext sources from `./dicts` in the working directory. Those source dictionaries are not
@@ -1202,8 +1202,8 @@ cargo test --locked -p opencc-jieba-rs --no-default-features --doc
 cargo doc --locked -p opencc-jieba-rs --no-deps --all-features
 cargo doc --locked -p opencc-jieba-rs --no-deps --no-default-features
 cargo package --locked -p opencc-jieba-rs --allow-dirty
-cargo test --locked --all-features --manifest-path target/package/opencc-jieba-rs-0.9.1/Cargo.toml
-cargo test --locked --no-default-features --manifest-path target/package/opencc-jieba-rs-0.9.1/Cargo.toml
+cargo test --locked --all-features --manifest-path target/package/opencc-jieba-rs-0.9.2/Cargo.toml
+cargo test --locked --no-default-features --manifest-path target/package/opencc-jieba-rs-0.9.2/Cargo.toml
 ```
 
 For documentation review, set `RUSTDOCFLAGS="-D warnings"` in your shell. Package verification
@@ -1219,7 +1219,7 @@ and documentation tests explicitly so they do not compile keyword-dependent benc
 Use a clean, reviewed tree for the final release
 and rerun `cargo package` without `--allow-dirty`.
 
-Before publishing v0.9.1, review and resolve the outstanding source and linguistic-data provenance questions in
+Before publishing v0.9.2, review and resolve the outstanding source and linguistic-data provenance questions in
 the [Jieba maintenance notes](src/jieba_rs/VENDOR_NOTES.md#licenses-attribution-and-unresolved-release-questions).
 Passing build and package checks does not resolve those attribution questions. Keep the changelog's
 release date marked `Unreleased` until the release is finalized.

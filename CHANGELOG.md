@@ -8,13 +8,30 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [0.9.2] - Unreleased
 
-### Added
+### Changed
 
 - Jieba HMM segmentation shares existing emission rows for 142 previously missing
   Traditional characters. This keeps 凶燄 intact in s2t and converts 製坏 to 制坯 in t2s.
 
 - Jieba user files accept `word` and `word tag` with automatic frequencies in load order.
   The CLI reports the failing `-U` path and dictionary error before segmentation input.
+- The published crate now ships a 1,136-byte HMM alias table in place of
+  `dicts/STCharacters.txt`. All 142 mappings and generated emission tables
+  remain identical. Maintainers can refresh the table with
+  `cargo run --locked -p dict-generate -- --hmm-aliases`.
+
+- Segmentation and POS wrappers now follow native Jieba boundaries in both serial
+  and parallel execution. This intentionally changes segmentation at `OpenCC`
+  delimiters, preserving connector compounds, CRLF pairs in Default/Search/POS
+  modes, and Full-mode ASCII grouping. Consumers may observe changed token counts,
+  joined output, or tags. Conversion delimiter splitting and C ABI are unchanged.
+- Routed `OpenccJiebaHelper::convert(std::string_view)` through the new C API.
+  It reports conversion failures through the thread-local diagnostic, including
+  invalid configuration names on empty input. Rebuilt callers need a library
+  that exports the new functions. `convert_cstr()` still uses the legacy C entry point.
+- Updated curated Unicode Compatibility mapping table and dictionary data.
+
+### Added
 
 - Added `opencc-jieba segment --show-offsets` for cut and search modes, emitting
   escaped token text and zero-based, end-exclusive Unicode scalar and UTF-8
@@ -41,24 +58,6 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   and capacity. The new exports are additive and the C ABI number stays at 1.
 - Added Rust, C11, and C++17 regression coverage for UTF-8 validation, argument
   handling, output ownership, and repeated release.
-
-### Changed
-
-- The published crate now ships a 1,136-byte HMM alias table in place of
-  `dicts/STCharacters.txt`. All 142 mappings and generated emission tables
-  remain identical. Maintainers can refresh the table with
-  `cargo run --locked -p dict-generate -- --hmm-aliases`.
-
-- Segmentation and POS wrappers now follow native Jieba boundaries in both serial
-  and parallel execution. This intentionally changes segmentation at `OpenCC`
-  delimiters, preserving connector compounds, CRLF pairs in Default/Search/POS
-  modes, and Full-mode ASCII grouping. Consumers may observe changed token counts,
-  joined output, or tags. Conversion delimiter splitting and C ABI are unchanged.
-- Routed `OpenccJiebaHelper::convert(std::string_view)` through the new C API.
-  It reports conversion failures through the thread-local diagnostic, including
-  invalid configuration names on empty input. Rebuilt callers need a library
-  that exports the new functions. `convert_cstr()` still uses the legacy C entry point.
-- Updated curated Unicode Compatibility mapping table and dictionary data.
 
 ### Fixed
 

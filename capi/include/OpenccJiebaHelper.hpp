@@ -218,6 +218,12 @@ public:
     // Converts the view's UTF-8 bytes using the stored config and punctuation
     // flag. Embedded NULs are preserved. On failure, returns lastError().
     // Requires the length-aware exports in the linked C API library.
+    /**
+     * Converts the entire UTF-8 view using the current configuration and
+     * punctuation setting. Embedded NUL bytes are preserved. Both convert()
+     * overloads return diagnostic text on native failure. Use
+     * opencc_jieba_convert_utf8() directly for a separate success flag.
+     */
     [[nodiscard]] std::string convert(const std::string_view input) const {
         return convertByName(input, config_, punctuationEnabled_);
     }

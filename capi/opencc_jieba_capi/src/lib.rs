@@ -1,5 +1,11 @@
 //! C ABI for OpenCC-Jieba.
 //!
+//! Create a handle with [`opencc_jieba_new`] and release it once with
+//! [`opencc_jieba_delete`]. For embedded NULs, use [`opencc_jieba_convert_utf8`]
+//! or [`opencc_jieba_tokenize`]. Release each successful result with
+//! [`opencc_jieba_utf8_buffer_free`] or [`opencc_jieba_token_buffer_free`],
+//! respectively, before reusing its descriptor.
+//!
 //! Pointer-taking exports are unsafe for Rust callers: NULL checks cannot
 //! validate pointer provenance, lifetimes, array bounds, or allocation ownership.
 //! See each function's safety contract. Rust's `unsafe` qualifier does not change

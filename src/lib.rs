@@ -25,7 +25,7 @@
 //!
 //! let opencc = OpenCC::new();
 //! let s = opencc.s2t("“春眠不觉晓，处处闻啼鸟。”", true);
-//! println!("{}", s); // -> "「春眠不覺曉，處處聞啼鳥。」"
+//! assert_eq!(s, "「春眠不覺曉，處處聞啼鳥。」");
 //! ```
 //!
 //! ## Use Cases
@@ -202,7 +202,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! opencc-jieba-rs = { version = "0.9.1", default-features = false }
+//! opencc-jieba-rs = { version = "0.9.2", default-features = false }
 //! ```
 //!
 //! Segmentation, POS tagging (`jieba_tag()`), user dictionaries, OpenCC conversion,
@@ -228,6 +228,10 @@
 //! execution. Earlier releases split at OpenCC delimiters, so connector compounds,
 //! CRLF pairs, Full-mode ASCII groups, joined output, and POS tags may differ.
 //! Conversion retains its existing delimiter splitting.
+//!
+//! With HMM enabled, Jieba uses Simplified emission probabilities for 142
+//! Traditional characters missing from the model. Existing model entries take
+//! precedence. This can change word boundaries and phrase conversion results.
 //!
 //! Use [`OpenCC::tokenize`] for borrowed tokens from the active Jieba dictionary.
 //! It preserves exact serial Jieba token order and original input offsets.

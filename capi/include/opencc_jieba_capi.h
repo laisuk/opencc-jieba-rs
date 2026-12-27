@@ -189,16 +189,49 @@ const char *opencc_jieba_version_string(void);
  */
 void *opencc_jieba_new(void);
 
+/**
+ * @brief Creates an instance with Jieba segmentation entries.
+ *
+ * Each array must contain its stated number of initialized elements.
+ * A zero count ignores the corresponding pointer. Keep arrays and referenced
+ * strings valid through the call. The constructor copies the data.
+ *
+ * @return A handle to release once with opencc_jieba_delete(), or NULL on
+ * failure. Call opencc_jieba_last_error() on the same thread for details
+ * and release the message with opencc_jieba_free_string().
+ */
 void *opencc_jieba_new_user_dict(
     const OpenccJiebaUserDictEntry *entries,
     size_t entry_count
 );
 
+/**
+ * @brief Creates an instance with custom OpenCC conversion dictionaries.
+ *
+ * Each array must contain its stated number of initialized elements.
+ * A zero count ignores the corresponding pointer. Keep arrays and referenced
+ * strings valid through the call. The constructor copies the data.
+ *
+ * @return A handle to release once with opencc_jieba_delete(), or NULL on
+ * failure. Call opencc_jieba_last_error() on the same thread for details
+ * and release the message with opencc_jieba_free_string().
+ */
 void *opencc_jieba_new_custom(
     const OpenccJiebaCustomDictSpec *specs,
     size_t spec_count
 );
 
+/**
+ * @brief Creates an instance with both Jieba entries and OpenCC conversion dictionaries.
+ *
+ * Each array must contain its stated number of initialized elements.
+ * A zero count ignores the corresponding pointer. Keep arrays and referenced
+ * strings valid through the call. The constructor copies the data.
+ *
+ * @return A handle to release once with opencc_jieba_delete(), or NULL on
+ * failure. Call opencc_jieba_last_error() on the same thread for details
+ * and release the message with opencc_jieba_free_string().
+ */
 void *opencc_jieba_new_user_dict_custom(
     const OpenccJiebaUserDictEntry *entries,
     size_t entry_count,
