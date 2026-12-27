@@ -99,13 +99,14 @@
 //! - [`OpenCC::s2tw`] and [`OpenCC::s2twp`] convert to Traditional first,
 //!   then use the corresponding Taiwan dictionaries together in round two.
 //! - [`OpenCC::tw2s`] normalizes reverse variants before simplification.
-//!   [`OpenCC::tw2sp`] adds a separate reverse vocabulary round between them.
+//!   [`OpenCC::tw2sp`] uses the [`OpenCC::tw2tp`] lookup order in round one
+//!   and simplifies the result in round two.
 //! - `t2tw` uses `tw_variants_phrases` + `tw_variants` for Taiwan-specific forms.
 //! - `t2twp` uses one ordered pass: `tw_phrases`, `tw_variants_phrases`, then
 //!   `tw_variants`. The first matching dictionary wins.
 //! - `tw2t` and `tw2tp` are reverse directions. `tw2tp` likewise uses one
-//!   ordered pass: `tw_variants_rev`, `tw_variants_rev_phrases`, then
-//!   `tw_phrases_rev`.
+//!   ordered pass: `tw_phrases_rev`, `tw_variants_rev_phrases`, then
+//!   `tw_variants_rev`.
 //!
 //! ## Hong Kong Traditional (HK)
 //!
@@ -121,8 +122,8 @@
 //! - `t2hk` applies `hk_variants_phrases` + `hk_variants` (contextual and character variants).
 //! - `hk2t` uses `hk_variants_rev_phrases` + `hk_variants_rev` to normalize
 //!   back to standard Traditional.
-//! - `t2hkp` and `hk2tp` add `hk_phrases` or `hk_phrases_rev` in the same
-//!   single ordered pass; the first matching dictionary wins.
+//! - `t2hkp` and [`OpenCC::hk2tp`] check `hk_phrases` or `hk_phrases_rev`
+//!   before variant phrases and character variants in a single pass.
 //! - [`OpenCC::s2hk`] and [`OpenCC::s2hkp`] convert to Traditional first.
 //!   The latter checks regional vocabulary before variants in round two.
 //! - [`OpenCC::hk2s`] reverses variants before simplification. [`OpenCC::hk2sp`]

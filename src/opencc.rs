@@ -2254,9 +2254,12 @@ impl OpenCC {
 
     /// Converts Taiwanese Traditional Chinese to Simplified Chinese, with optional punctuation conversion.
     ///
-    /// As in [`Self::tw2s`], reverse Taiwan variants precede simplification.
-    /// A separate middle round applies `tw_phrases_rev` to the normalized text.
-    /// This differs from the combined lookup in [`Self::tw2tp`].
+    /// Conversion uses two rounds, with the first matching dictionary winning
+    /// for each key within a round:
+    ///
+    /// 1. As in [`Self::tw2tp`], check `tw_phrases_rev`, `tw_variants_rev_phrases`,
+    ///    then `tw_variants_rev` in a single pass.
+    /// 2. Resegment the result and check `ts_phrases` before `ts_characters`.
     ///
     /// # Arguments
     ///
@@ -2277,13 +2280,13 @@ impl OpenCC {
     /// ```
     pub fn tw2sp(&self, input: &str, punctuation: bool) -> String {
         let round1 = [
-            &self.dictionary.tw_variants_rev,
+            &self.dictionary.tw_phrases_rev,
             &self.dictionary.tw_variants_rev_phrases,
+            &self.dictionary.tw_variants_rev,
         ];
-        let round2 = [&self.dictionary.tw_phrases_rev];
-        let round3 = [&self.dictionary.ts_phrases, &self.dictionary.ts_characters];
+        let round2 = [&self.dictionary.ts_phrases, &self.dictionary.ts_characters];
 
-        let result = self.convert_rounds(input, &[&round1, &round2, &round3], true);
+        let result = self.convert_rounds(input, &[&round1, &round2], true);
 
         if punctuation {
             Self::convert_punctuation(result, "t")
@@ -2547,9 +2550,9 @@ impl OpenCC {
     /// This corresponds to the OpenCC configuration **`tw2tp`**. It segments the
     /// input once and applies these dictionaries in precedence order:
     ///
-    /// 1. `tw_variants_rev`
+    /// 1. `tw_phrases_rev`
     /// 2. `tw_variants_rev_phrases`
-    /// 3. `tw_phrases_rev`
+    /// 3. `tw_variants_rev`
     ///
     /// For the same key, the first matching dictionary wins. A replacement
     /// is not passed through the remaining dictionaries, avoiding a second
@@ -2570,9 +2573,9 @@ impl OpenCC {
     /// ```
     pub fn tw2tp(&self, input: &str, punctuation: bool) -> String {
         let dict_refs = [
-            &self.dictionary.tw_variants_rev,
-            &self.dictionary.tw_variants_rev_phrases,
             &self.dictionary.tw_phrases_rev,
+            &self.dictionary.tw_variants_rev_phrases,
+            &self.dictionary.tw_variants_rev,
         ];
         let result = self.phrases_cut_convert(input, &dict_refs, true);
         if punctuation {
@@ -2683,9 +2686,9 @@ impl OpenCC {
     /// This corresponds to the **`hk2tp`** configuration. It segments the input
     /// once and applies these dictionaries in precedence order:
     ///
-    /// 1. `hk_variants_rev_phrases`
-    /// 2. `hk_variants_rev`
-    /// 3. `hk_phrases_rev`
+    /// 1. `hk_phrases_rev`
+    /// 2. `hk_variants_rev_phrases`
+    /// 3. `hk_variants_rev`
     ///
     /// For the same key, the first matching dictionary wins. A replacement
     /// is not passed through the remaining dictionaries, avoiding a second
@@ -2708,9 +2711,9 @@ impl OpenCC {
     /// ```
     pub fn hk2tp(&self, input: &str, punctuation: bool) -> String {
         let dict_refs = [
+            &self.dictionary.hk_phrases_rev,
             &self.dictionary.hk_variants_rev_phrases,
             &self.dictionary.hk_variants_rev,
-            &self.dictionary.hk_phrases_rev,
         ];
         let result = self.phrases_cut_convert(input, &dict_refs, true);
         if punctuation {
@@ -4166,16 +4169,33 @@ mod tests {
     }
 
     #[test]
-    fn tw2tp_uses_one_pass_with_dictionary_precedence() {
+    fn tw2sp_combines_reverse_mappings_before_simplification() {
         let dictionary = Dictionary {
-            tw_variants_rev: dict(&[("甲", "乙")]),
-            tw_variants_rev_phrases: dict(&[("甲", "丁")]),
-            tw_phrases_rev: dict(&[("甲", "戊"), ("乙", "丙")]),
+            tw_phrases_rev: dict(&[("甲", "乙"), ("丙", "丁")]),
+            tw_variants_rev_phrases: dict(&[("甲", "戊")]),
+            tw_variants_rev: dict(&[("甲", "丙"), ("乙", "己")]),
+            ts_phrases: dict(&[("乙", "庚")]),
+            ts_characters: dict(&[("乙", "辛")]),
             ..Default::default()
         };
         let opencc = opencc_with_dictionary(dictionary, &["甲", "乙"]);
 
-        assert_eq!(opencc.tw2tp("甲", false), "乙");
+        assert_eq!(opencc.tw2sp("甲", false), "庚");
+        assert_eq!(opencc.tw2sp("「甲」", true), "“庚”");
+    }
+
+    #[test]
+    fn tw2tp_uses_one_pass_with_dictionary_precedence() {
+        let dictionary = Dictionary {
+            tw_variants_rev: dict(&[("甲", "乙"), ("乙", "丙"), ("戊", "己")]),
+            tw_variants_rev_phrases: dict(&[("甲", "丁"), ("乙", "丁")]),
+            tw_phrases_rev: dict(&[("甲", "戊")]),
+            ..Default::default()
+        };
+        let opencc = opencc_with_dictionary(dictionary, &["甲", "乙"]);
+
+        assert_eq!(opencc.tw2tp("甲", false), "戊");
+        assert_eq!(opencc.tw2tp("乙", false), "丁");
     }
 
     #[test]
@@ -4207,14 +4227,15 @@ mod tests {
     #[test]
     fn hk2tp_uses_one_pass_with_dictionary_precedence() {
         let dictionary = Dictionary {
-            hk_variants_rev_phrases: dict(&[("甲", "乙")]),
-            hk_variants_rev: dict(&[("甲", "丁")]),
-            hk_phrases_rev: dict(&[("甲", "戊"), ("乙", "丙")]),
+            hk_variants_rev_phrases: dict(&[("甲", "乙"), ("乙", "丁")]),
+            hk_variants_rev: dict(&[("甲", "丁"), ("乙", "丙"), ("戊", "己")]),
+            hk_phrases_rev: dict(&[("甲", "戊")]),
             ..Default::default()
         };
         let opencc = opencc_with_dictionary(dictionary, &["甲", "乙"]);
 
-        assert_eq!(opencc.hk2tp("甲", false), "乙");
+        assert_eq!(opencc.hk2tp("甲", false), "戊");
+        assert_eq!(opencc.hk2tp("乙", false), "丁");
     }
 
     #[test]
