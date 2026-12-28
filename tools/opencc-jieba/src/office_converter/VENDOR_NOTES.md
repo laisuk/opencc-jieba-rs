@@ -157,3 +157,12 @@ Maintainers must track upstream/RustSec advisories, assess fixes against these
 retained paths, keep the license and this delta current, run the MSRV and workspace
 checks on dependency updates, and extend adversarial coverage as needed. Do not
 close an advisory solely because the external dependency vanished from Cargo.lock.
+
+## DEFLATE encoder reuse
+
+Ported from opencc-fmmseg 4743864 with flate2 1.2.0 and rust_backend.
+Each writer caches one reset raw encoder. Reset finishes the entry before
+size accounting and detaches the output. Only the same level reuses the
+encoder. Stored entries may intervene. Decoders remain per entry.
+Regression tests compare fresh streams and cover level changes, Stored
+gaps, reverse reads, aborted writes and empty entries.

@@ -223,3 +223,73 @@ fn zip64_size_mismatch_and_duplicate_names_are_rejected() {
         .to_string()
         .contains("Overlapping"));
 }
+
+#[test]
+fn independent_deflate_streams_match_fresh_encoders() {
+    let payload = b"repeated text and dictionary history".repeat(2500);
+    let levels = [Some(6), Some(6), None, Some(6), Some(1), Some(1), Some(9)];
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    for (i, level) in levels.iter().enumerate() {
+        let method = if level.is_some() {
+            CompressionMethod::Deflated
+        } else {
+            CompressionMethod::Stored
+        };
+        writer
+            .start_file(
+                i.to_string(),
+                SimpleFileOptions::default()
+                    .compression_method(method)
+                    .compression_level(*level),
+            )
+            .unwrap();
+        writer.write_all(&payload).unwrap();
+    }
+    let mut archive = ZipArchive::new(writer.finish().unwrap()).unwrap();
+    for (i, level) in levels.into_iter().enumerate().rev() {
+        if let Some(level) = level {
+            let mut fresh = flate2::write::DeflateEncoder::new(
+                Vec::new(),
+                flate2::Compression::new(level as u32),
+            );
+            fresh.write_all(&payload).unwrap();
+            let mut raw = Vec::new();
+            archive
+                .by_index_raw(i)
+                .unwrap()
+                .read_to_end(&mut raw)
+                .unwrap();
+            assert_eq!(raw, fresh.finish().unwrap());
+        }
+        let mut decoded = Vec::new();
+        archive
+            .by_index(i)
+            .unwrap()
+            .read_to_end(&mut decoded)
+            .unwrap();
+        assert_eq!(decoded, payload);
+    }
+}
+
+#[test]
+fn empty_and_aborted_deflate_entries_do_not_leak_history() {
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    writer.start_file("discard", options).unwrap();
+    writer.write_all(b"discard me").unwrap();
+    writer.abort_file().unwrap();
+    writer.start_file("empty", options).unwrap();
+    writer.start_file("last", options).unwrap();
+    writer.write_all(b"last").unwrap();
+    let mut archive = ZipArchive::new(writer.finish().unwrap()).unwrap();
+    assert_eq!(archive.len(), 2);
+    for (name, expected) in [("empty", ""), ("last", "last")] {
+        let mut text = String::new();
+        archive
+            .by_name(name)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, expected);
+    }
+}
