@@ -408,7 +408,7 @@ impl Dictionary {
     }
 
     #[cfg(feature = "dictionary-build")]
-    fn load_custom_dictionary_from_path<P>(filename: P) -> io::Result<DictMap>
+    fn load_custom_dictionary_from_path<P>(filename: P, slot: DictSlot) -> io::Result<DictMap>
     where
         P: AsRef<Path>,
     {
@@ -439,6 +439,13 @@ impl Dictionary {
                     format!("{}:{}: empty key or value", path.display(), lineno + 1),
                 ));
             }
+
+            slot.validate_custom_pair(k, val).map_err(|message| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{}:{}: {message}", path.display(), lineno + 1),
+                )
+            })?;
 
             let key = k.to_string();
             let value = val.to_string();
@@ -504,7 +511,7 @@ impl Dictionary {
             }
 
             for file in &spec.files {
-                let custom = Self::load_custom_dictionary_from_path(file)?;
+                let custom = Self::load_custom_dictionary_from_path(file, spec.slot)?;
 
                 for (key, value) in custom.into_entries() {
                     let len_chars = key.chars().count() as u16;
@@ -560,13 +567,37 @@ mod tests {
     }
 
     #[test]
+    fn custom_build_dictionary_validates_scalars_before_merging() {
+        let path = temp_dict_path("scalar");
+        for invalid in ["ab\tc", "a\tbc d"] {
+            fs::write(&path, format!("# comment\n{invalid}\na\tb\n")).unwrap();
+            let slot = DictSlot::JPSCharactersRev;
+            let err = Dictionary::load_custom_dictionary_from_path(&path, slot).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            let message = err.to_string();
+            assert!(message.contains(&format!("{}:2:", path.display())));
+            assert!(message.contains(slot.canonical_name()));
+        }
+
+        fs::write(&path, "𠀀\t𠀁 ignored\n").unwrap();
+        let chars =
+            Dictionary::load_custom_dictionary_from_path(&path, DictSlot::TWVariants).unwrap();
+        assert_eq!(chars.get("𠀀"), Some("𠀁"));
+
+        fs::write(&path, "ab\tcd ef\n").unwrap();
+        let phrases = Dictionary::load_custom_dictionary_from_path(&path, DictSlot::JPSPhrases);
+        let _ = fs::remove_file(&path);
+        assert_eq!(phrases.unwrap().get("ab"), Some("cd"));
+    }
+
+    #[test]
     fn custom_build_dictionary_parser_rejects_malformed_line() {
         let path = temp_dict_path("malformed");
         fs::write(&path, "帕兰蒂尔\t柏蘭蒂爾\nmalformed-without-tab\n").unwrap();
 
         // Exercise custom-input validation without loading base plaintext
         // dictionaries, which are not shipped in the published crate.
-        let result = Dictionary::load_custom_dictionary_from_path(&path);
+        let result = Dictionary::load_custom_dictionary_from_path(&path, DictSlot::STPhrases);
 
         let _ = fs::remove_file(&path);
 

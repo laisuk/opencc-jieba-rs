@@ -23,6 +23,20 @@ use std::path::Path;
 /// Custom dictionaries can append entries to a slot or replace that slot's
 /// contents entirely.
 ///
+/// # Character-only slots
+///
+/// Each custom key and replacement must contain exactly one Unicode scalar
+/// value in these eight slots:
+///
+/// - [`STCharacters`](Self::STCharacters) and [`TSCharacters`](Self::TSCharacters)
+/// - [`TWVariants`](Self::TWVariants) and [`TWVariantsRev`](Self::TWVariantsRev)
+/// - [`HKVariants`](Self::HKVariants) and [`HKVariantsRev`](Self::HKVariantsRev)
+/// - [`JPSCharacters`](Self::JPSCharacters) and [`JPSCharactersRev`](Self::JPSCharactersRev)
+///
+/// A supplementary-plane character counts as one scalar. A base character
+/// followed by a variation selector counts as two. Phrase slots allow
+/// multi-scalar keys and replacements.
+///
 /// # Important
 ///
 /// These slots affect **OpenCC conversion mappings only**. They do not modify
@@ -144,6 +158,52 @@ impl DictSlot {
         Self::JPSPhrases,
     ];
 
+    pub(crate) const fn is_character_only(self) -> bool {
+        match self {
+            Self::STCharacters
+            | Self::TSCharacters
+            | Self::TWVariants
+            | Self::TWVariantsRev
+            | Self::HKVariants
+            | Self::HKVariantsRev
+            | Self::JPSCharacters
+            | Self::JPSCharactersRev => true,
+            Self::STPhrases
+            | Self::TSPhrases
+            | Self::TWPhrases
+            | Self::TWPhrasesRev
+            | Self::HKPhrases
+            | Self::HKPhrasesRev
+            | Self::TWVariantsPhrases
+            | Self::TWVariantsRevPhrases
+            | Self::HKVariantsPhrases
+            | Self::HKVariantsRevPhrases
+            | Self::JPSPhrases => false,
+        }
+    }
+
+    /// Checks the effective mapping after any file candidate selection.
+    pub(crate) fn validate_custom_pair(self, key: &str, value: &str) -> Result<(), String> {
+        if self.is_character_only() {
+            if key.chars().count() != 1 {
+                return Err(format!(
+                    "{} requires exactly one Unicode scalar in each key (got {:?})",
+                    self.canonical_name(),
+                    key
+                ));
+            }
+            if value.chars().count() != 1 {
+                return Err(format!(
+                    "{} requires exactly one Unicode scalar in each replacement (got {:?} for key {:?})",
+                    self.canonical_name(),
+                    value,
+                    key
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Returns the canonical public name of this slot.
     #[must_use]
     pub const fn canonical_name(self) -> &'static str {
@@ -220,6 +280,7 @@ pub struct CustomDictSpec {
     pub slot: DictSlot,
 
     /// Ordered `(source, target)` mappings. Later duplicates replace earlier values.
+    /// Both strings are used verbatim and must satisfy the [`DictSlot`] scalar rules.
     pub pairs: Vec<(String, String)>,
 
     /// Append or replace behavior for the target slot.
@@ -233,6 +294,10 @@ pub struct CustomDictSpec {
 /// ```text
 /// source<TAB>target
 /// ```
+///
+/// Only the first whitespace-separated target is selected. Each source and
+/// selected target must satisfy the [`DictSlot`] scalar rules, even if a later
+/// entry replaces the same key.
 ///
 /// Multiple files are read and applied in the supplied order. The runtime
 /// loader validates all pairs before applying any changes. See

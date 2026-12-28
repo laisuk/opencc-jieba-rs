@@ -1,5 +1,5 @@
 use crate::dictionary_lib::{
-    CustomDictFileSpec, CustomDictMode, CustomDictSpec, DictMap, Dictionary,
+    CustomDictFileSpec, CustomDictMode, CustomDictSpec, DictMap, DictSlot, Dictionary,
 };
 #[cfg(feature = "keywords")]
 use crate::jieba_rs::Keyword;
@@ -633,8 +633,11 @@ impl OpenCC {
     ///
     /// # Errors
     ///
-    /// Empty keys or values and keys longer than 65,535 Unicode scalar values
-    /// return [`OpenccError::CustomDictParse`] before any slot changes.
+    /// Empty keys or values, keys longer than 65,535 Unicode scalar values,
+    /// and violations of the [`DictSlot`] character-only rules return
+    /// [`OpenccError::CustomDictParse`] before any slot changes. In character-only
+    /// slots the entire key and the entire value must each be one Unicode scalar.
+    /// Phrase slots accept multiple scalars on either side.
     /// An empty override clears its slot.
     ///
     /// # Phrase matching and Jieba
@@ -660,6 +663,10 @@ impl OpenCC {
                         "custom dictionary value must not be empty".to_string(),
                     ));
                 }
+
+                spec.slot
+                    .validate_custom_pair(key, value)
+                    .map_err(OpenccError::CustomDictParse)?;
 
                 u16::try_from(key.chars().count()).map_err(|_| {
                     OpenccError::CustomDictParse(
@@ -699,6 +706,8 @@ impl OpenCC {
     ///
     /// Empty lines and comment lines starting with `#` are ignored. If multiple
     /// target values are present, only the first whitespace-separated value is used.
+    /// For character-only slots (see [`DictSlot`]), the source and this first
+    /// value must each contain one Unicode scalar. Phrase slots allow longer mappings.
     ///
     /// A first-line UTF-8 BOM is skipped. Leading whitespace before `#` is
     /// allowed. The source before the first tab is used verbatim.
@@ -712,8 +721,10 @@ impl OpenCC {
     ///
     /// # Errors
     ///
-    /// Returns an error if a file cannot be opened/read or contains a malformed
-    /// dictionary entry. [`Self::load_custom_dicts`] also validates the resulting pairs.
+    /// Read failures return [`OpenccError::CustomDictIo`]. Malformed lines and
+    /// character-only violations return [`OpenccError::CustomDictFileParse`] with
+    /// the path and one-based line number. [`Self::load_custom_dicts`] also
+    /// validates the resulting pairs before applying any changes.
     /// An override with no files clears the slot.
     ///
     /// No conversion dictionary changes are applied unless all files have been
@@ -734,7 +745,7 @@ impl OpenCC {
             let mut pairs = Vec::new();
 
             for path in &spec.files {
-                pairs.extend(Self::read_custom_dict_file(path)?);
+                pairs.extend(Self::read_custom_dict_file(path, spec.slot)?);
             }
 
             pair_specs.push(CustomDictSpec {
@@ -760,6 +771,7 @@ impl OpenCC {
     /// present, only the first whitespace-separated value is retained.
     fn read_custom_dict_file<P: AsRef<Path>>(
         path: P,
+        slot: DictSlot,
     ) -> Result<Vec<(String, String)>, OpenccError> {
         let path = path.as_ref();
         let file = File::open(path).map_err(OpenccError::CustomDictIo)?;
@@ -798,6 +810,14 @@ impl OpenCC {
                     lineno + 1
                 )));
             }
+
+            slot.validate_custom_pair(key, value).map_err(|message| {
+                OpenccError::CustomDictFileParse(format!(
+                    "{}:{}: {message}",
+                    path.display(),
+                    lineno + 1
+                ))
+            })?;
 
             pairs.push((key.to_owned(), value.to_owned()));
         }

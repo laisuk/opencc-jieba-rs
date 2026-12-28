@@ -61,6 +61,11 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- All eight character-only slots now require exactly one Unicode scalar per
+  key and replacement in custom conversion dictionaries. In-memory loading
+  checks the entire replacement. Runtime file loading and dictionary builds
+  check the first replacement candidate and report the file and line on error.
+  Phrase slots still accept multi-scalar keys and replacements.
 - `opencc-jieba` now replaces text files only after writing and flushing succeed.
   This covers conversion and segmentation, including offsets and tagging.
   A failed write or rename preserves the existing file. The CLI also rejects hard links

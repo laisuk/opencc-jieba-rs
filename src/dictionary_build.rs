@@ -33,7 +33,9 @@
 //!
 //! Custom dictionary loading is strict: malformed custom input causes
 //! generation to fail rather than silently producing a partially customized
-//! pack.
+//! pack. For character-only slots (see [`crate::DictSlot`]), the key and first
+//! whitespace-separated replacement must each contain one Unicode scalar.
+//! Phrase slots accept multi-scalar mappings.
 
 use crate::dictionary_lib::Dictionary;
 use crate::CustomDictFileSpec;
@@ -97,8 +99,8 @@ pub fn write_zstd(path: impl AsRef<Path>) -> io::Result<()> {
 /// # Errors
 ///
 /// Returns an error if a base or custom dictionary file cannot be read, a
-/// custom dictionary contains malformed input, or the generated JSON cannot
-/// be written.
+/// custom dictionary contains malformed input (including a [`crate::DictSlot`]
+/// scalar violation), or the generated JSON cannot be written.
 ///
 /// # Since
 ///
@@ -135,8 +137,9 @@ where
 /// # Errors
 ///
 /// Returns an error if a base or custom dictionary file cannot be read, a
-/// custom dictionary contains malformed input, serialization fails, or the
-/// compressed output cannot be written.
+/// custom dictionary contains malformed input (including a [`crate::DictSlot`]
+/// scalar violation), serialization fails, or the compressed output cannot be
+/// written.
 ///
 /// # Since
 ///
