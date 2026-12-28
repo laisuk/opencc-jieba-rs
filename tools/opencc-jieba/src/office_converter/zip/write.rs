@@ -771,8 +771,7 @@ impl<A: Read + Write + Seek> ZipWriter<A> {
     /// # }
     ///```
     pub fn finish_into_readable(mut self) -> ZipResult<ZipArchive<A>> {
-        let central_start = self.finalize()?;
-        let inner = mem::replace(&mut self.inner, Closed).unwrap();
+        let (inner, central_start) = self.finish_inner()?;
         let comment = mem::take(&mut self.comment);
         let zip64_comment = mem::take(&mut self.zip64_comment);
         let files = mem::take(&mut self.files);
@@ -1446,9 +1445,33 @@ impl<W: Write + Seek> ZipWriter<W> {
     /// This will return the writer, but one should normally not append any data to the end of the file.
     /// Note that the zipfile will also be finished on drop.
     pub fn finish(mut self) -> ZipResult<W> {
-        let _central_start = self.finalize()?;
+        self.finish_inner().map(|(writer, _)| writer)
+    }
+
+    // Close even on error so Drop never retries a partial directory write.
+    fn finish_inner(&mut self) -> ZipResult<(W, u64)> {
+        let result = self.finalize();
         let inner = mem::replace(&mut self.inner, Closed);
-        Ok(inner.unwrap())
+        let start = result?;
+        Ok((inner.unwrap(), start))
+    }
+
+    /// A failed conversion has no usable archive. Return its original error
+    /// without trying to append a directory to the incomplete output.
+    pub(crate) fn finish_after<T>(mut self, result: io::Result<T>) -> io::Result<(W, T)> {
+        match result {
+            Ok(value) => {
+                let writer = self.finish().map_err(|error| match error {
+                    ZipError::Io(inner) => inner,
+                    other => other.into(),
+                })?;
+                Ok((writer, value))
+            }
+            Err(error) => {
+                self.inner = Closed;
+                Err(error)
+            }
+        }
     }
 
     /// Add a symlink entry.

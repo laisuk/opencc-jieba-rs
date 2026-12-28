@@ -293,3 +293,60 @@ fn empty_and_aborted_deflate_entries_do_not_leak_history() {
         assert_eq!(text, expected);
     }
 }
+
+#[test]
+fn failed_conversion_and_finish_do_not_retry_directory_writes() {
+    use std::io::{self, Seek, SeekFrom};
+
+    #[derive(Debug, Default)]
+    struct RejectWrites(usize);
+
+    impl Read for RejectWrites {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Ok(0)
+        }
+    }
+
+    impl Seek for RejectWrites {
+        fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+            Ok(0)
+        }
+    }
+
+    impl Write for RejectWrites {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            self.0 += 1;
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "directory write",
+            ))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut sink = RejectWrites::default();
+    let failure = io::Error::new(io::ErrorKind::InvalidData, "conversion stopped");
+    let error = ZipWriter::new(&mut sink)
+        .finish_after(Err::<(), _>(failure))
+        .unwrap_err();
+    assert_eq!(error.to_string(), "conversion stopped");
+    assert_eq!(sink.0, 0);
+
+    let error = ZipWriter::new(&mut sink).finish_after(Ok(())).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(error.to_string(), "directory write");
+    assert_eq!(sink.0, 1);
+
+    assert!(ZipWriter::new(&mut sink).finish_into_readable().is_err());
+    assert_eq!(sink.0, 2);
+}
+
+#[test]
+fn implicit_finalization_still_writes_a_readable_directory() {
+    let mut output = Cursor::new(Vec::new());
+    drop(ZipWriter::new(&mut output));
+    assert!(ZipArchive::new(output).unwrap().is_empty());
+}

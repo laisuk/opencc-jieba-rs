@@ -166,3 +166,10 @@ size accounting and detaches the output. Only the same level reuses the
 encoder. Stored entries may intervene. Decoders remain per entry.
 Regression tests compare fresh streams and cover level changes, Stored
 gaps, reverse reads, aborted writes and empty entries.
+
+### ZIP finalization errors
+
+Adapted the opencc-office cleanup fix from opencc_fmmgpu. Both consuming
+finish methods detach the output even on failure. Memory and file conversions
+use finish_after to discard partial archives on error. Tests count directory
+write attempts, check error propagation and verify implicit finalization.
