@@ -10,6 +10,12 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Python: stream unchanged Office and EPUB entries and validate temporary archives
+  before replacing the destination. Preserve the original error if ZIP cleanup fails.
+- Python: reject EPUB destinations inside the source tree or aliasing source files.
+- Python: use document-specific font markers with `--keep-font` and reject missing,
+  duplicated or reordered markers.
+
 - Jieba HMM segmentation shares existing emission rows for 142 previously missing
   Traditional characters. This keeps 凶燄 intact in s2t and converts 製坏 to 制坯 in t2s.
 

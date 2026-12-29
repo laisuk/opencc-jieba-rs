@@ -3,7 +3,7 @@ Office and EPUB package conversion helpers.
 
 This module provides an engine-independent conversion pipeline for ZIP-based
 Office formats and EPUB. Callers supply an ``OfficeTextConverter`` callable that
-owns text transformation policy, while this module owns package extraction and
+owns text transformation policy, while this module owns package streaming and
 rebuild, target-part selection, XLSX inline-string handling, optional font
 preservation, EPUB packaging rules, ZIP-path safety, output validation, and
 transactional publication.
@@ -19,12 +19,14 @@ https://github.com/laisuk
 from __future__ import annotations
 
 import os
+import uuid
+from contextlib import contextmanager, suppress
 import re
 import shutil
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Callable, Dict, IO, List, Match, Optional, Tuple
+from typing import Callable, Dict, Generator, List, Match, Optional, Tuple
 
 # Global list of supported Office document formats
 OFFICE_FORMATS: List[str] = [
@@ -51,11 +53,11 @@ OfficeTextConverter = Callable[[str], str]
 
 
 def convert_office_doc(
-        input_path: str,
-        output_path: Optional[str],
-        office_format: str,
-        office_text_converter: OfficeTextConverter,
-        keep_font: bool = False,
+    input_path: str,
+    output_path: Optional[str],
+    office_format: str,
+    office_text_converter: OfficeTextConverter,
+    keep_font: bool = False,
 ) -> Tuple[bool, str]:
     """
     Convert an Office or EPUB package with a caller-supplied text transformer.
@@ -95,152 +97,173 @@ def convert_office_doc(
     output_path = _normalize_output_path(input_path, output_path, office_format)
     office_format = office_format.lower()
 
-    temp_root = _normalized_temp_root()
-    temp_dir = Path(tempfile.mkdtemp(prefix=f"{office_format}_temp_", dir=temp_root))
-
     try:
-        with zipfile.ZipFile(input_path, "r") as archive:
-            for entry in archive.infolist():
-                try:
-                    dest_path = _safe_zip_join(str(temp_dir), entry.filename)
-                except ValueError as ve:
-                    return False, f"❌ {ve}"
+        with _candidate(Path(output_path)) as target:
+            with _closing(zipfile.ZipFile(input_path)) as source:
+                entries = source.infolist()
+                names = set()
+                for entry in entries:
+                    name = entry.filename
+                    if (entry.orig_filename != name or "\\" in name or ":" in name
+                            or ".." in name.split("/") or name.startswith("/")):
+                        raise ValueError(f"Unsafe ZIP path detected: {name}")
+                    if name in names:
+                        raise ValueError(f"Duplicate ZIP entry: {name}")
+                    names.add(name)
 
-                if entry.is_dir():
-                    dest_path.mkdir(parents=True, exist_ok=True)
-                else:
-                    parent = dest_path.parent
-                    parent.mkdir(parents=True, exist_ok=True)
-                    with archive.open(entry) as src_raw, open(dest_path, "wb") as dst_raw:
-                        src: IO[bytes] = src_raw
-                        dst: IO[bytes] = dst_raw
-                        shutil.copyfileobj(src, dst)
+                if office_format == "epub":
+                    if "mimetype" not in names:
+                        raise ValueError("Missing EPUB mimetype")
+                    entries.sort(key=lambda item: item.filename != "mimetype")
 
-        target_paths = _get_target_xml_paths(office_format, temp_dir)
-        if not target_paths:
-            return False, f"❌ Unsupported or invalid format: {office_format}"
+                converted_count = 0
+                prefix = f"__F_O_N_T_{uuid.uuid4().hex}_"
+                for entry in entries:
+                    if entry.is_dir():
+                        continue
+                    path = Path(entry.filename)
+                    if _is_target(office_format, path):
+                        converted = _convert_part(
+                            source.read(entry).decode("utf-8"), path, office_format,
+                            office_text_converter, keep_font, prefix,
+                        )
+                        target.writestr(entry.filename, converted)
+                        converted_count += 1
+                    else:
+                        stored = (
+                            office_format == "epub" and entry.filename == "mimetype"
+                        )
+                        with _closing(source.open(entry)) as reader:
+                            _copy_entry(
+                                target,
+                                reader,
+                                entry.filename,
+                                entry.file_size,
+                                stored,
+                            )
 
-        converted_count = 0
+                if not converted_count:
+                    raise ValueError(f"Unsupported or invalid format: {office_format}")
 
-        for relative_path in target_paths:
-            full_path = temp_dir / relative_path
-            if not full_path.is_file():
-                continue
-
-            xml_content = full_path.read_text(encoding="utf-8")
-
-            font_map: Dict[str, str] = {}
-            if keep_font and _should_mask_fonts(office_format, relative_path):
-                pattern = _get_font_regex_pattern(office_format)
-                font_counter = 0
-
-                if pattern is not None:
-                    def replace_font(match: Match[str]) -> str:
-                        nonlocal font_counter
-                        font_key = f"__F_O_N_T_{font_counter}__"
-                        original_value = match.group(2)
-                        font_map[font_key] = original_value
-                        font_counter += 1
-
-                        group3 = match.group(3)
-                        suffix = group3 if group3 is not None else ""
-
-                        return f"{match.group(1)}{font_key}{suffix}"
-
-                    xml_content = pattern.sub(replace_font, xml_content)
-
-            converted: str
-            if office_format == "xlsx":
-                converted = _convert_xlsx_xml_part(
-                    xml_content,
-                    relative_path,
-                    office_text_converter,
-                )
-            else:
-                converted = _apply_text_converter(office_text_converter, xml_content)
-
-            if keep_font and font_map:
-                converted = _restore_fonts(converted, font_map)
-
-            full_path.write_text(converted, encoding="utf-8")
-            converted_count += 1
-
-        if converted_count == 0:
-            return False, f"⚠️ No valid XML fragments were found. Is the format '{office_format}' correct?"
-
-        final_output = Path(output_path)
-        temp_output = _sibling_temp_output_path(final_output)
-
-        try:
-            if office_format == "epub":
-                success, message = create_epub_zip_with_spec(temp_dir, temp_output)
-                if not success:
-                    return False, message
-            else:
-                _create_zip_from_directory(temp_dir, temp_output)
-
-            _validate_zip_file(temp_output)
-            os.replace(str(temp_output), str(final_output))
-        finally:
-            try:
-                if temp_output.exists():
-                    temp_output.unlink()
-            except OSError:
-                pass
-
-        return True, f"✅ Successfully converted {converted_count} fragment(s) in {office_format} document."
+        return True, (f"✅ Successfully converted {converted_count} fragment(s) in "
+                      f"{office_format} document.")
 
     except Exception as ex:
         return False, f"❌ Conversion failed: {ex}"
-    finally:
-        if temp_dir.exists():
-            # Robust cleanup on Windows (readonly files)
-            def _onerror(func, path, _exc):
-                try:
-                    os.chmod(path, 0o700)
-                    func(path)
-                except (PermissionError, OSError):
-                    pass
 
-            shutil.rmtree(temp_dir, onerror=_onerror)
+
+@contextmanager
+def _closing(resource):
+    """Propagate close errors only when processing succeeded."""
+    try:
+        yield resource
+    except BaseException:
+        with suppress(Exception):
+            resource.close()
+        raise
+    else:
+        resource.close()
+
+
+def _copy_entry(
+    archive: zipfile.ZipFile,
+    reader,
+    name: str,
+    size: int,
+    stored: bool,
+) -> None:
+    """Supply the size so zipfile can select ZIP64 before streaming."""
+    info = zipfile.ZipInfo(name)
+    info.file_size = size
+    info.compress_type = zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED
+    with _closing(archive.open(info, "w")) as writer:
+        shutil.copyfileobj(reader, writer, 1024 * 1024)
+
+
+@contextmanager
+def _candidate(
+    destination: Path,
+) -> Generator[zipfile.ZipFile, None, None]:
+    """Avoid buffered write retries and close handles before publication."""
+    path = _sibling_temp_output_path(destination)
+    try:
+        with _closing(open(path, "wb", buffering=0)) as raw:
+            with _closing(zipfile.ZipFile(raw, "w", zipfile.ZIP_DEFLATED)) as archive:
+                yield archive
+        _validate_zip_file(path)
+        os.replace(str(path), str(destination))
+    finally:
+        with suppress(OSError):
+            path.unlink()
+
+
+def _convert_part(
+    xml_content: str, relative_path: Path, office_format: str,
+    office_text_converter: OfficeTextConverter, keep_font: bool,
+    prefix: str,
+) -> str:
+    """Mask recognized fonts for this fragment before invoking the converter."""
+    while prefix in xml_content:
+        prefix = f"__F_O_N_T_{uuid.uuid4().hex}_"
+    font_map: Dict[str, str] = {}
+    if keep_font and _should_mask_fonts(office_format, relative_path):
+        pattern = _get_font_regex_pattern(office_format)
+        font_counter = 0
+
+        if pattern is not None:
+            def replace_font(match: Match[str]) -> str:
+                nonlocal font_counter
+                font_key = f"{prefix}{font_counter}__"
+                original_value = match.group(2)
+                font_map[font_key] = original_value
+                font_counter += 1
+
+                group3 = match.group(3)
+                suffix = group3 if group3 is not None else ""
+
+                return f"{match.group(1)}{font_key}{suffix}"
+
+            xml_content = pattern.sub(replace_font, xml_content)
+
+    converted: str
+    if office_format == "xlsx":
+        converted = _convert_xlsx_xml_part(
+            xml_content,
+            relative_path,
+            office_text_converter,
+        )
+    else:
+        converted = _apply_text_converter(office_text_converter, xml_content)
+
+    if keep_font and font_map:
+        converted = _restore_fonts(converted, font_map)
+
+    return converted
 
 
 def _restore_fonts(converted: str, font_map: Dict[str, str]) -> str:
-    """Restore markers in one pass without rescanning inserted font values."""
+    """Check order and count in one pass. Exact locations cannot be verified."""
     if not font_map:
         return converted
+    prefix = next(iter(font_map)).rsplit("_", 3)[0] + "_"
+    expected = iter(font_map)
 
-    prefix = "__F_O_N_T_"
-    chunks: List[str] = []
-    cursor = 0
-    while True:
-        start = converted.find(prefix, cursor)
-        if start < 0:
-            break
-        chunks.append(converted[cursor:start])
-        prefix_end = start + len(prefix)
-        end = converted.find("__", prefix_end)
-        font = font_map.get(converted[start:end + 2]) if end >= 0 else None
-        if font is not None:
-            chunks.append(font)
-            cursor = end + 2
-        else:
-            # Preserve unknown/incomplete markers and still find later known ones.
-            chunks.append(prefix)
-            cursor = prefix_end
-    chunks.append(converted[cursor:])
-    return "".join(chunks)
+    def restore(match: Match[str]) -> str:
+        key = match.group()
+        if key != next(expected, None):
+            raise ValueError("Unexpected, duplicated or reordered font marker")
+        return font_map[key]
 
-
-def _normalized_temp_root() -> str:
-    # Normalize temp root path string to avoid Windows resolve() issues (e.g., R:\Temp)
-    return os.path.normpath(os.path.abspath(tempfile.gettempdir()))
+    result = re.sub(re.escape(prefix) + r"[0-9]+__", restore, converted)
+    if next(expected, None) is not None:
+        raise ValueError("Missing font marker")
+    return result
 
 
 def _normalize_output_path(
-        input_path: str,
-        output_path: Optional[str],
-        office_format: str,
+    input_path: str,
+    output_path: Optional[str],
+    office_format: str,
 ) -> str:
     if output_path is not None:
         return str(Path(output_path))
@@ -250,76 +273,17 @@ def _normalize_output_path(
     return str(input_file.with_name(f"{input_file.stem}_converted{input_ext}"))
 
 
-def _safe_zip_join(base_dir: str, member: str) -> Path:
-    """
-    Safely join a zip member path under base_dir without using Path.resolve(),
-    preventing Zip Slip via commonpath check.
-    """
-    base_dir_norm = os.path.normpath(base_dir)
-    dest = os.path.normpath(os.path.join(base_dir_norm, member))
-    if os.path.commonpath([base_dir_norm, dest]) != base_dir_norm:
-        raise ValueError(f"Unsafe ZIP path detected: {member}")
-    return Path(dest)
-
-
-def _get_target_xml_paths(office_format: str, base_dir: Path) -> Optional[List[Path]]:
-    """
-    Returns a list of XML file paths within the extracted Office/EPUB directory
-    that should be converted for the given format.
-
-    Args:
-        office_format: The document format (e.g., 'docx', 'xlsx', 'epub').
-        base_dir: The root directory of the extracted archive.
-
-    Returns:
-        List of relative XML file paths to process, or None if unsupported.
-    """
-    if office_format == "docx":
-        return [Path("word/document.xml")]
-
-    if office_format == "xlsx":
-        targets: List[Path] = []
-
-        shared_strings = base_dir / "xl" / "sharedStrings.xml"
-        if shared_strings.is_file():
-            targets.append(Path("xl/sharedStrings.xml"))
-
-        worksheets_dir = base_dir / "xl" / "worksheets"
-        if worksheets_dir.is_dir():
-            targets.extend(
-                path.relative_to(base_dir)
-                for path in worksheets_dir.rglob("*.xml")
-                if path.is_file()
-            )
-
-        return targets
-
-    if office_format == "pptx":
-        ppt_dir = base_dir / "ppt"
-        if ppt_dir.is_dir():
-            targets: List[Path] = []
-
-            for path in ppt_dir.rglob("*.xml"):
-                if not path.is_file():
-                    continue
-
-                relative_path = path.relative_to(base_dir)
-                if _is_pptx_target_xml_path(relative_path):
-                    targets.append(relative_path)
-
-            return targets
-
-    if office_format in ("odt", "ods", "odp"):
-        return [Path("content.xml")]
-
-    if office_format == "epub":
-        return [
-            path.relative_to(base_dir)
-            for path in base_dir.rglob("*")
-            if path.suffix.lower() in (".xhtml", ".html", ".opf", ".ncx")
-        ]
-
-    return None
+def _is_target(fmt: str, path: Path) -> bool:
+    name = path.as_posix()
+    if fmt == "docx":
+        return name == "word/document.xml"
+    if fmt == "xlsx":
+        return name == "xl/sharedStrings.xml" or _is_xlsx_worksheet_path(path)
+    if fmt == "pptx":
+        return _is_pptx_target_xml_path(path)
+    if fmt in ("odt", "ods", "odp"):
+        return name == "content.xml"
+    return fmt == "epub" and path.suffix.lower() in (".xhtml", ".html", ".opf", ".ncx")
 
 
 def _is_pptx_target_xml_path(relative_path: Path) -> bool:
@@ -359,25 +323,14 @@ def _sibling_temp_output_path(output_path: Path) -> Path:
         suffix=".tmp",
         dir=str(final_path.parent),
     )
-    os.close(fd)
-
-    temp_path = Path(temp_name)
     try:
-        temp_path.unlink()
+        os.close(fd)
     except OSError:
-        pass
+        with suppress(OSError):
+            os.unlink(temp_name)
+        raise
 
-    return temp_path
-
-
-def _create_zip_from_directory(source_dir: Path, output_path: Path) -> None:
-    """Create a normal deflated Office/ODF ZIP package from ``source_dir``."""
-    with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for file in source_dir.rglob("*"):
-            if not file.is_file():
-                continue
-
-            archive.write(file, file.relative_to(source_dir).as_posix())
+    return Path(temp_name)
 
 
 def _validate_zip_file(path: Path) -> None:
@@ -391,7 +344,7 @@ def _validate_zip_file(path: Path) -> None:
         bad_member = archive.testzip()
         if bad_member is not None:
             raise zipfile.BadZipFile(
-                f"CRC check failed for ZIP entry: {bad_member}"
+                f"CRC check failed for ZIP entry: {bad_member}",
             )
 
 
@@ -414,9 +367,9 @@ def _is_xlsx_worksheet_path(relative_path: Path) -> bool:
 
 
 def _convert_xlsx_xml_part(
-        xml_content: str,
-        relative_path: Path,
-        office_text_converter: OfficeTextConverter,
+    xml_content: str,
+    relative_path: Path,
+    office_text_converter: OfficeTextConverter,
 ) -> str:
     """
     Converts an XLSX XML part using narrow rules:
@@ -441,7 +394,10 @@ def _convert_xlsx_xml_part(
                 if not inner_text:
                     return text_match.group(0)
 
-                converted_text = _apply_text_converter(office_text_converter, inner_text)
+                converted_text = _apply_text_converter(
+                    office_text_converter,
+                    inner_text,
+                )
                 return f"{open_tag}{converted_text}{close_tag}"
 
             return _XLSX_TEXT_NODE_RE.sub(replace_text, cell_xml)
@@ -452,11 +408,11 @@ def _convert_xlsx_xml_part(
 
 
 def _apply_text_converter(
-        office_text_converter: OfficeTextConverter,
-        text: str,
+    office_text_converter: OfficeTextConverter,
+    text: str,
 ) -> str:
     """Apply the text converter and reject an invalid ``None`` result."""
-    converted = office_text_converter(text)
+    converted: Optional[str] = office_text_converter(text)
     if converted is None:
         raise ValueError("Office text converter returned None.")
     return converted
@@ -476,9 +432,15 @@ def _get_font_regex_pattern(office_format: str) -> Optional[re.Pattern[str]]:
         "docx": r'(w:(?:eastAsia|ascii|hAnsi|cs)=")([^"]+)(")',
         "xlsx": r'(val=")(.*?)(")',
         "pptx": r'(typeface=")(.*?)(")',
-        "odt": r'((?:style:font-name(?:-asian|-complex)?|svg:font-family|style:name)=["\'])([^"\']+)(["\'])',
-        "ods": r'((?:style:font-name(?:-asian|-complex)?|svg:font-family|style:name)=["\'])([^"\']+)(["\'])',
-        "odp": r'((?:style:font-name(?:-asian|-complex)?|svg:font-family|style:name)=["\'])([^"\']+)(["\'])',
+        "odt": r'((?:style:font-name('
+               r'?:-asian|-complex)?|svg:font-family|style:name)=["\'])([^"\']+)(['
+               r'"\'])',
+        "ods": r'((?:style:font-name('
+               r'?:-asian|-complex)?|svg:font-family|style:name)=["\'])([^"\']+)(['
+               r'"\'])',
+        "odp": r'((?:style:font-name('
+               r'?:-asian|-complex)?|svg:font-family|style:name)=["\'])([^"\']+)(['
+               r'"\'])',
         "epub": r'(font-family\s*:\s*)([^;"\']+)([;"\'])?',
     }
     pattern = pattern_map.get(office_format)
@@ -492,9 +454,7 @@ def create_epub_zip_with_spec(source_dir: Path, output_path: Path) -> Tuple[bool
     The EPUB ``mimetype`` entry is written first and stored without compression.
     All remaining package files are written with deflate compression.
 
-    This function creates the archive only. Callers that require transactional
-    publication should write to a temporary path, validate the archive, and then
-    replace the final destination.
+    Publish atomically after validation. Output must be outside the source tree.
 
     Parameters
     ----------
@@ -512,22 +472,32 @@ def create_epub_zip_with_spec(source_dir: Path, output_path: Path) -> Tuple[bool
 
     try:
         if not mime_path.is_file():
-            return False, "❌ 'mimetype' file is missing. EPUB requires it as the first entry."
+            return False, ("❌ 'mimetype' file is missing. EPUB requires it as the "
+                           "first entry.")
 
-        output_path.parent.mkdir(parents=True, exist_ok=True)
+        root = source_dir.resolve()
+        destination = output_path.resolve()
+        if root in destination.parents or root == destination:
+            raise ValueError("EPUB output must be outside the source directory")
 
-        with zipfile.ZipFile(output_path, "w") as epub:
-            epub.write(mime_path, "mimetype", compress_type=zipfile.ZIP_STORED)
-
-            for file in sorted(source_dir.rglob("*")):
+        files = sorted(source_dir.rglob("*"))
+        with _candidate(output_path) as epub:
+            files.remove(mime_path)
+            files.insert(0, mime_path)
+            for file in files:
                 if not file.is_file():
                     continue
-
-                arc_name = file.relative_to(source_dir).as_posix()
-                if arc_name == "mimetype":
-                    continue
-
-                epub.write(file, arc_name, compress_type=zipfile.ZIP_DEFLATED)
+                if output_path.exists() and file.samefile(output_path):
+                    raise ValueError("EPUB output aliases a source file")
+                name = file.relative_to(source_dir).as_posix()
+                with _closing(file.open("rb")) as reader:
+                    _copy_entry(
+                        epub,
+                        reader,
+                        name,
+                        file.stat().st_size,
+                        file == mime_path,
+                    )
 
         return True, "✅ EPUB archive created successfully."
     except Exception as ex:
