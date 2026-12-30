@@ -806,8 +806,8 @@ pub fn add_word(
 - `word`: A non-empty word or phrase without whitespace.
 - `freq`: `Some(n)` sets an explicit frequency; `None` delegates frequency selection to Jieba.
 - `tag`: An optional part-of-speech (POS) tag, such as `"n"` or `"nz"`; `None` omits the tag.
-  A supplied tag must not contain whitespace or NUL characters. Conflict handling follows `jieba-rs` behavior;
-  a supplied tag does not necessarily overwrite the tag of an existing dictionary word.
+  A supplied tag must not contain whitespace or NUL characters. It replaces the current tag.
+  Use `Some("")` to clear it. Omission preserves the current tag or gives a new word an empty tag.
 
 An empty word, whitespace in the word, or whitespace or NUL in the tag returns `OpenccError::UserDictParse`.
 Validation occurs before mutation, so invalid arguments leave the tokenizer unchanged.
@@ -961,6 +961,9 @@ ChatGPT 100000
 
 Jieba suggests missing frequencies in file order, including across repeated `-U` files in command-line order.
 Explicit frequencies are nonnegative integers, including zero. A tag without a frequency must contain only letters.
+OpenCC calls `suggest_freq()` for each omitted frequency after applying all preceding lines.
+Duplicate words keep the last supplied POS. The vendored `Jieba::load_dict()` and `Jieba::with_dict()`
+require `word freq [tag]`.
 Blank lines are ignored. A malformed entry rejects the whole file.
 
 ```text

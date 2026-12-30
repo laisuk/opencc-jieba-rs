@@ -97,9 +97,14 @@ with upstream v0.12.0.
   finite. Equal scores still choose the longer edge.
   Zero-frequency records remain available for dictionary membership, POS
   lookup, exhaustive/search cuts, and the existing HMM run membership check.
-  Direct `load_dict` still reads omitted frequencies as zero. The parent
-  file loader requires an explicit frequency, and `add_word(word, None, tag)`
-  still calls `suggest_freq`.
+- [PR #185](https://github.com/messense/jieba-rs/commit/bbfc4fbbe73017e2c0af3741668d1eb07397492d)
+  requires an explicit unsigned frequency in `with_dict` and `load_dict`.
+  OpenCC accepts `word`, `word tag`, `word freq` and `word freq tag`.
+  Each omitted frequency calls `suggest_freq` after all preceding updates.
+- [PR #189](https://github.com/messense/jieba-rs/commit/0c8f64c5ac5e8e14fc2f37df655864cad9272815)
+  updates the single interned POS on registration and duplicate loads.
+  Omission preserves the current tag or defaults to empty for a new word.
+  An explicit empty string clears the tag.
 - [a66a323f6a](https://github.com/messense/jieba-rs/commit/a66a323f6a):
   TF-IDF and TextRank stream words through the existing `cut_words` adapter
   and return before segmentation for a zero result limit. The POS filter
@@ -349,7 +354,7 @@ IDF assets, CharTrie, direct route scoring and thread-local scratch are unchange
 - [#180](https://github.com/messense/jieba-rs/commit/30ec67a) makes
   `load_dict` read and parse every entry before applying any changes.
   Pending words and tags share a single string buffer. Replay preserves the
-  original order, last frequency, and original or first tag for duplicate keys.
+  original order, last frequency, and last supplied tag for duplicate keys.
   Read, UTF-8 and frequency parse errors leave entries, tag internment and
   route totals unchanged. `with_dict` streams through the shared parser into
   a private instance that is dropped on failure, keeping embedded initialization

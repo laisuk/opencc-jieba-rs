@@ -440,7 +440,8 @@ pub struct UserDictEntry {
     /// Explicit frequency, including zero. Higher frequencies favor keeping the word together.
     pub freq: usize,
 
-    /// POS tag for a new word. `None` stores an empty tag. Existing words keep their tag.
+    /// A supplied tag replaces the POS, including an empty string to clear it.
+    /// Omission preserves the current tag or defaults to empty for a new word.
     pub tag: Option<String>,
 }
 
@@ -860,7 +861,7 @@ impl OpenCC {
     /// Explicit frequencies are unsigned integers, including zero.
     ///
     /// Blank lines are skipped. Lines use whitespace-separated fields with no
-    /// comment syntax. Tags cannot contain NUL. Existing words retain their tags.
+    /// comment syntax. Tags cannot contain NUL. The last supplied tag wins.
     /// I/O or format errors leave the tokenizer unchanged.
     ///
     /// # Examples
@@ -901,7 +902,7 @@ impl OpenCC {
     /// An empty word returns [`OpenccError::UserDictParse`] before any updates.
     /// This structured path checks only for empty words. It accepts whitespace
     /// and unrestricted tags. Entries apply in order, cloning a shared tokenizer on write.
-    /// Existing words retain their tags when their frequencies change.
+    /// Omitted tags preserve existing tags. Supplied tags replace them, including empty strings.
     ///
     /// Updates affect segmentation and POS lookup, which can influence conversion
     /// and keyword extraction. Conversion mappings are managed separately.
@@ -963,7 +964,8 @@ impl OpenCC {
     /// [`OpenCC::jieba`] tokenizer directly. It supports an optional frequency
     /// and an optional part-of-speech (POS) tag.
     ///
-    /// New words default to an empty tag. Existing words retain their original tag.
+    /// Omitted tags default to empty for new words and preserve existing tags.
+    /// A supplied tag replaces the current tag. Use `Some("")` to clear it.
     /// The change affects Jieba word segmentation and related operations that
     /// use this tokenizer. It does not modify the OpenCC Simplified/Traditional
     /// conversion dictionaries.
@@ -1086,7 +1088,8 @@ impl OpenCC {
     /// - `0` (undetermined): registers the original word only.
     ///
     /// An explicit frequency applies to both forms. With `None`, Jieba suggests
-    /// frequencies separately in registration order. Only new words take the supplied tag.
+    /// frequencies separately in registration order. Each form takes the supplied tag,
+    /// including an empty string to clear it. Omission preserves each form's current tag.
     /// If conversion produces an identical word, it is registered only once.
     ///
     /// # Limitations

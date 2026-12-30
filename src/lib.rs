@@ -156,7 +156,7 @@
 //! keys match. Use [`OpenCC::load_custom_dicts`] to add conversion mappings.
 //!
 //! To add a single word, use [`OpenCC::add_word`]. `None` for the frequency
-//! asks Jieba to suggest one. Existing words retain their original tags.
+//! asks Jieba to suggest one. Omitted tags preserve existing POS. Use `Some("")` to clear it.
 //!
 //! ```rust
 //! use opencc_jieba_rs::OpenCC;

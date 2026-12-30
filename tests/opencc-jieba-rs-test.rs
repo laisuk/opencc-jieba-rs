@@ -6,6 +6,46 @@ mod tests {
     use opencc_jieba_rs::{DetofuLevel, DetofuMap, OpenccError, UserDictEntry};
 
     #[test]
+    fn dictionary_pos_updates() {
+        let mut cc = OpenCC::new();
+        let path = std::env::temp_dir().join(format!("jieba-pos-{}.txt", std::process::id()));
+        std::fs::write(
+            &path,
+            "甲乙 100000000 old\n丙丁 100000000\n甲乙丙丁 custom\n甲乙丙丁\n龘靐 0\n",
+        )
+        .unwrap();
+        cc.load_user_dict(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let word = "甲乙丙丁";
+        assert!(cc.jieba.has_word("龘靐"));
+        assert!(cc.jieba.suggest_freq(word) > 1000);
+        let snapshot = cc.jieba.clone();
+        cc.add_word(word, Some(100000000), Some("updated")).unwrap();
+        assert_eq!(snapshot.tag(word, false)[0].tag, "custom");
+        cc.add_word_extended(word, Some(100000000), None).unwrap();
+        assert_eq!(cc.jieba_tag(word, false)[0].1, "updated");
+        cc.add_word_extended(word, Some(100000000), Some("domain"))
+            .unwrap();
+        let input = "甲乙丙丁 甲乙 甲乙丙丁 甲乙";
+        for extract in [
+            OpenCC::keyword_extract_tfidf_pos,
+            OpenCC::keyword_extract_textrank_pos,
+        ] {
+            assert!(extract(&cc, input, 10, Some(&["domain", "old"])).contains(&word.to_owned()));
+            assert!(!extract(&cc, input, 10, Some(&["updated", "old"])).contains(&word.to_owned()));
+        }
+        for tag in [Some("n"), None, Some("")] {
+            cc.load_user_dict_entries(&[UserDictEntry {
+                word: word.into(),
+                freq: 100000000,
+                tag: tag.map(String::from),
+            }])
+            .unwrap();
+            assert_eq!(cc.jieba_tag(word, false)[0].1, tag.unwrap_or("n"));
+        }
+    }
+
+    #[test]
     fn zho_check_test() {
         let input = "你好，世界！龙马精神！着著";
         let expected_output = 2;

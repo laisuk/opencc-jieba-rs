@@ -10,6 +10,10 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Vendored Jieba dictionary readers require an unsigned frequency, including zero (#185).
+  OpenCC user files still support automatic frequencies in file order. Supplied POS tags
+  replace previous tags, omitted tags preserve them, and explicit empty tags clear them (#189).
+
 - Python: stream unchanged Office and EPUB entries and validate temporary archives
   before replacing the destination. Preserve the original error if ZIP cleanup fails.
 - Python: reject EPUB destinations inside the source tree or aliasing source files.

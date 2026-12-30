@@ -447,7 +447,7 @@ impl Jieba {
         // A failed constructor drops its private instance, so it can stream
         // entries directly without staging the embedded lexicon.
         Self::read_dict(dict, |word, freq, tag| {
-            instance.load_entry(word, freq, tag, true);
+            instance.load_entry(word, freq, tag);
         })?;
         instance.finish_load();
         Ok(instance)
@@ -477,7 +477,7 @@ impl Jieba {
     }
 
     /// Registers a new word or updates an existing frequency, returning the frequency used.
-    /// An empty word returns zero. An existing word retains its tag.
+    /// An empty word returns zero. Omitting the tag preserves it. An explicit empty tag clears it.
     ///
     /// An omitted `freq` uses [`Self::suggest_freq`].
     ///
@@ -487,18 +487,17 @@ impl Jieba {
             return 0;
         }
         let freq = freq.unwrap_or_else(|| self.suggest_freq(word));
-        let tag = tag.unwrap_or("");
 
         match self.trie.get(word) {
             Some(word_id) => {
                 let old_freq = self.records[word_id as usize].freq;
-                self.set_freq(word_id as usize, freq);
+                self.update_record(word_id as usize, freq, tag);
 
                 self.total += freq;
                 self.total -= old_freq;
             }
             None => {
-                self.push_record(word, freq, tag);
+                self.push_record(word, freq, tag.unwrap_or(""));
                 self.total += freq;
             }
         };
@@ -508,7 +507,10 @@ impl Jieba {
     }
 
     #[inline]
-    fn set_freq(&mut self, word_id: usize, freq: usize) {
+    fn update_record(&mut self, word_id: usize, freq: usize, tag: Option<&str>) {
+        if let Some(tag) = tag {
+            self.records[word_id].tag = self.intern_tag(tag);
+        }
         self.records[word_id].freq = freq;
         self.log_freqs[word_id] = (freq as f64).ln();
     }
@@ -534,17 +536,10 @@ impl Jieba {
         self.trie.insert(word, word_id);
     }
 
-    /// Add one dictionary entry; with `check_duplicates` an existing word only
-    /// has its frequency replaced.
-    #[inline]
-    fn load_entry(&mut self, word: &str, freq: usize, tag: &str, check_duplicates: bool) {
-        if check_duplicates {
-            match self.trie.get(word) {
-                Some(word_id) => self.set_freq(word_id as usize, freq),
-                None => self.push_record(word, freq, tag),
-            }
-        } else {
-            self.push_record(word, freq, tag);
+    fn load_entry(&mut self, word: &str, freq: usize, tag: Option<&str>) {
+        match self.trie.get(word) {
+            Some(id) => self.update_record(id as usize, freq, tag),
+            None => self.push_record(word, freq, tag.unwrap_or("")),
         }
     }
 
@@ -569,9 +564,9 @@ impl Jieba {
     /// Loads a dictionary by adding entries to the existing dictionary rather than resetting it.
     ///
     /// This function reads from a `BufRead` source, parsing each line as a dictionary entry. Each entry
-    /// uses whitespace-separated `word [freq] [tag]` fields. Missing frequencies
-    /// default to zero and missing tags to the empty string. Extra fields are
-    /// ignored. Duplicate words update only the frequency. Blank lines are skipped.
+    /// uses whitespace-separated `word freq [tag]` fields. Explicit zero is valid.
+    /// Duplicate words take the last frequency and last supplied tag.
+    /// Blank lines and extra fields are ignored.
     /// A read or parse error leaves the dictionary unchanged.
     ///
     /// # Type Parameters
@@ -591,7 +586,7 @@ impl Jieba {
     ///
     /// This function will return an error if:
     /// * There is an issue reading from the provided `BufRead` source.
-    /// * The second field fails to parse as `usize`.
+    /// * The second field is missing or fails to parse as `usize`.
     pub fn load_dict<R: BufRead>(&mut self, dict: &mut R) -> Result<(), Error> {
         // Store pending words and tags together to avoid allocating per entry.
         let mut text = String::new();
@@ -600,11 +595,14 @@ impl Jieba {
             let word_start = text.len();
             text.push_str(word);
             let tag_start = text.len();
-            text.push_str(tag);
-            entries.push((word_start..tag_start, tag_start..text.len(), freq));
+            let tag_range = tag.map(|tag| {
+                text.push_str(tag);
+                tag_start..text.len()
+            });
+            entries.push((word_start..tag_start, tag_range, freq));
         })?;
         for (word, tag, freq) in entries {
-            self.load_entry(&text[word], freq, &text[tag], true);
+            self.load_entry(&text[word], freq, tag.map(|range| &text[range]));
         }
         self.finish_load();
         Ok(())
@@ -612,7 +610,7 @@ impl Jieba {
 
     fn read_dict(
         dict: &mut impl BufRead,
-        mut entry: impl FnMut(&str, usize, &str),
+        mut entry: impl FnMut(&str, usize, Option<&str>),
     ) -> Result<(), Error> {
         let mut buf = String::new();
         let mut line_no = 0;
@@ -620,14 +618,15 @@ impl Jieba {
             line_no += 1;
             let mut iter = buf.split_whitespace();
             if let Some(word) = iter.next() {
-                let freq = iter.next().map_or(Ok(0), |x| {
-                    x.parse::<usize>().map_err(|e| {
-                        Error::InvalidDictEntry(format!(
-                            "line {line_no} `{buf}` frequency {x} is not a valid integer: {e}"
-                        ))
-                    })
+                let x = iter.next().ok_or_else(|| {
+                    Error::InvalidDictEntry(format!("line {line_no} `{buf}` missing frequency"))
                 })?;
-                entry(word, freq, iter.next().unwrap_or(""));
+                let freq = x.parse::<usize>().map_err(|e| {
+                    Error::InvalidDictEntry(format!(
+                        "line {line_no} `{buf}` frequency {x} is not a valid integer: {e}"
+                    ))
+                })?;
+                entry(word, freq, iter.next());
             }
             buf.clear();
         }
@@ -1385,6 +1384,10 @@ mod route_tests {
         assert!(matches!(error, Error::InvalidDictEntry(ref msg)
             if msg.starts_with("line 4 `壞 nope\n` frequency nope is not a valid integer: ")));
 
+        let missing = format!("{prefix}壞\n");
+        assert!(Jieba::with_dict(&mut missing.as_bytes()).is_err());
+        assert!(jieba.load_dict(&mut missing.as_bytes()).is_err());
+
         struct FailingReader;
         impl Read for FailingReader {
             fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
@@ -1409,7 +1412,7 @@ mod route_tests {
         assert!(!jieba.has_word("華語"));
         assert_eq!(jieba.tag("中國華語", true), before.tag("中國華語", true));
 
-        let valid = format!("{prefix}華語 40 ignored\n廣東 7 new_tag\n零\n");
+        let valid = format!("{prefix}華語 40 ignored\n廣東 7 new_tag\n零 0\n");
         jieba.load_dict(&mut valid.as_bytes()).unwrap();
         assert_eq!(jieba.total, 150);
         assert_eq!(jieba.get_word_freq("華語", 0), 40);
@@ -1421,11 +1424,25 @@ mod route_tests {
                 .iter()
                 .map(|t| t.tag)
                 .collect::<Vec<_>>(),
-            ["ns", "new_tag", "new_tag"]
+            ["ignored", "ignored", "new_tag"]
         );
-        assert!(!jieba.tag_ids.contains_key("ignored"));
+        assert!(jieba.tag_ids.contains_key("ignored"));
         jieba.add_word("中國", Some(1), None);
         assert_eq!(jieba.total, 52);
+    }
+
+    #[test]
+    fn dictionary_pos_updates() {
+        let mut j = Jieba::with_dict(&mut "南京 2 n\n南京 3 ns\n南京 4\n".as_bytes()).unwrap();
+        let tokens = j.cut("南京", false);
+        assert_eq!(j.tag("南京", false)[0].tag, "ns");
+        j.load_dict(&mut "南京 4 v extra\n南京 4\n".as_bytes())
+            .unwrap();
+        j.add_word("南京", Some(4), None);
+        assert_eq!(j.tag("南京", false)[0].tag, "v");
+        j.add_word("南京", Some(4), Some(""));
+        assert_eq!(j.tag("南京", false)[0].tag, "");
+        assert_eq!(tokens, j.cut("南京", false));
     }
 
     #[test]
@@ -1451,7 +1468,7 @@ mod route_tests {
     fn zero_and_omitted_frequencies_keep_dictionary_membership() {
         let mut jieba = Jieba::with_dict(&mut "南京 10 ns\n".as_bytes()).unwrap();
         assert_eq!(words(&jieba, "南京", false), ["南京"]);
-        jieba.load_dict(&mut "南京\n南 0\n".as_bytes()).unwrap();
+        jieba.load_dict(&mut "南京 0\n南 0\n".as_bytes()).unwrap();
         assert!(jieba.has_word("南京"));
         assert_eq!(words(&jieba, "南京", false), ["南", "京"]);
         assert_eq!(words(&jieba, "南京", true), ["南", "京"]);
