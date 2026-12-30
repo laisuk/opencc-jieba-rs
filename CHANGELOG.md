@@ -85,6 +85,8 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   and capacity. The new exports are additive and the C ABI number stays at 1.
 - Added Rust, C11, and C++17 regression coverage for UTF-8 validation, argument
   handling, output ownership, and repeated release.
+- Added 140 contemporary Chinese vocabulary entries, including
+  Simplified Chinese, Traditional Chinese, and regional variants.
 
 ### Fixed
 
