@@ -10,6 +10,11 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- [#183](https://github.com/messense/jieba-rs/commit/e1200b7a05ec7eb13901f277869a331f8a8cf0f7)
+  splits unsupported ideographs individually during HMM fallback.
+- [#194](https://github.com/messense/jieba-rs/commit/8992f9b8994b39851c6eb725a982eb94d15085af)
+  lets custom segmentation models recognize additional CJK emission keys
+  while preserving ASCII identifiers and numeric tokens.
 - TF-IDF uses the lower median of the merged table after overrides (#192).
   Failed reads leave the table and median intact.
 - TF-IDF and TextRank exclude whitespace-only keywords, including CRLF (#186).

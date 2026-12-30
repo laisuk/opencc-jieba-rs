@@ -97,14 +97,6 @@ with upstream v0.12.0.
   finite. Equal scores still choose the longer edge.
   Zero-frequency records remain available for dictionary membership, POS
   lookup, exhaustive/search cuts, and the existing HMM run membership check.
-- [PR #185](https://github.com/messense/jieba-rs/commit/bbfc4fbbe73017e2c0af3741668d1eb07397492d)
-  requires an explicit unsigned frequency in `with_dict` and `load_dict`.
-  OpenCC accepts `word`, `word tag`, `word freq` and `word freq tag`.
-  Each omitted frequency calls `suggest_freq` after all preceding updates.
-- [PR #189](https://github.com/messense/jieba-rs/commit/0c8f64c5ac5e8e14fc2f37df655864cad9272815)
-  updates the single interned POS on registration and duplicate loads.
-  Omission preserves the current tag or defaults to empty for a new word.
-  An explicit empty string clears the tag.
 - [a66a323f6a](https://github.com/messense/jieba-rs/commit/a66a323f6a):
   TF-IDF and TextRank stream words through the existing `cut_words` adapter
   and return before segmentation for a zero result limit. The POS filter
@@ -114,19 +106,6 @@ with upstream v0.12.0.
   callback without reentering segmentation. Both tagging paths use
   exact dictionary membership, including zero-frequency records. TextRank
   keeps rejected tokens' positions in its co-occurrence window.
-
-## Selective upstream backports — post-v0.12.1
-
-- [#192](https://github.com/messense/jieba-rs/commit/6ff6b1ceeb5eee485d197b72d42bd0be8e3a37df)
-  computes the lower median over final IDF values after overrides using linear
-  selection. Custom loads stage entries until EOF. Failed or empty updates
-  preserve the shared `OnceLock` table and its `Cow` borrowing state.
-- [#186](https://github.com/messense/jieba-rs/commit/078b557751e7c727be2993b2585bc5e022afca7d)
-  excludes Unicode whitespace-only tokens during keyword validation.
-  TextRank still counts filtered positions in its window.
-- [#184](https://github.com/messense/jieba-rs/commit/b02e1e7bcd7d119028b8f89402283dd30746429a)
-  widens the aggregate to `u128`. Word frequencies stay `usize`, suggestions
-  saturate, and DAG scoring uses cached logarithms. Zero retains membership.
 
 The keyword comparison against the post-route-fix baseline (`90167d0`)
 matched 432 ordered result vectors, including tags and exact `f64` weight
@@ -507,6 +486,36 @@ exhaustive-vector differences as the initial backport.
 Rust 1.75.0 retests passed for default features (300 tests), no default
 features (264 tests), and all workspace features (418 tests), including
 doctests.
+
+## Selective upstream backports — post-v0.12.1
+
+- [PR #185](https://github.com/messense/jieba-rs/commit/bbfc4fbbe73017e2c0af3741668d1eb07397492d)
+  requires an explicit unsigned frequency in `with_dict` and `load_dict`.
+  OpenCC accepts `word`, `word tag`, `word freq` and `word freq tag`.
+  Each omitted frequency calls `suggest_freq` after all preceding updates.
+- [PR #189](https://github.com/messense/jieba-rs/commit/0c8f64c5ac5e8e14fc2f37df655864cad9272815)
+  updates the single interned POS on registration and duplicate loads.
+  Omission preserves the current tag or defaults to empty for a new word.
+  An explicit empty string clears the tag.
+- [#192](https://github.com/messense/jieba-rs/commit/6ff6b1ceeb5eee485d197b72d42bd0be8e3a37df)
+  computes the lower median over final IDF values after overrides using linear
+  selection. Custom loads stage entries until EOF. Failed or empty updates
+  preserve the shared `OnceLock` table and its `Cow` borrowing state.
+- [#186](https://github.com/messense/jieba-rs/commit/078b557751e7c727be2993b2585bc5e022afca7d)
+  excludes Unicode whitespace-only tokens during keyword validation.
+  TextRank still counts filtered positions in its window.
+- [#184](https://github.com/messense/jieba-rs/commit/b02e1e7bcd7d119028b8f89402283dd30746429a)
+  widens the aggregate to `u128`. Word frequencies stay `usize`, suggestions
+  saturate, and DAG scoring uses cached logarithms. Zero retains membership.
+
+- [#183](https://github.com/messense/jieba-rs/commit/e1200b7a05ec7eb13901f277869a331f8a8cf0f7)
+  emits unsupported CJK scalars individually in unknown runs. Dictionary
+  matches take precedence. Non-CJK spans still use the connector splitter.
+- [#194](https://github.com/messense/jieba-rs/commit/8992f9b8994b39851c6eb725a982eb94d15085af)
+  checks custom emission keys only for ideographs recognized by the local
+  CJK classifier. ASCII emissions cannot change identifier boundaries.
+  The built-in model keeps its U+4E00–U+9FD5 range check and indexed
+  Hans/Hant rows. POS inference uses its own model.
 
 ## Segmentation performance
 

@@ -164,6 +164,7 @@ include!(concat!(env!("OUT_DIR"), "/hmm_data.rs"));
 const MIN_FLOAT: f64 = -3.14e100;
 
 pub(crate) trait HmmParams {
+    fn supports(&self, ch: char) -> bool;
     fn initial_prob(&self, state: usize) -> f64;
     fn trans_prob(&self, from: usize, to: usize) -> f64;
     fn emit_probs(&self, ch: char) -> [f64; NUM_STATES];
@@ -173,6 +174,11 @@ pub(crate) trait HmmParams {
 pub(crate) struct BuiltinHmm;
 
 impl HmmParams for BuiltinHmm {
+    #[inline]
+    fn supports(&self, ch: char) -> bool {
+        is_hmm_han(ch)
+    }
+
     #[inline]
     fn initial_prob(&self, state: usize) -> f64 {
         INITIAL_PROBS[state]
@@ -321,8 +327,8 @@ fn cut_internal<'a>(
 
 /// Cut the characters `chars` of `text` (byte offsets into `text` and
 /// values, already decoded by the caller) with the HMM: runs of the
-/// characters the model covers go through Viterbi, anything else is split
-/// like `RE_SKIP` did.
+/// supported ideographs go through Viterbi. Other ideographs stand alone,
+/// while non-CJK spans retain connector-aware splitting.
 #[allow(non_snake_case)]
 pub(crate) fn cut_with_allocated_memory<'a>(
     text: &'a str,
@@ -334,12 +340,24 @@ pub(crate) fn cut_with_allocated_memory<'a>(
     let n = chars.len();
     let mut i = 0;
     while i < n {
-        let matched = is_hmm_han(chars[i].1);
-        let mut j = i + 1;
-        while j < n && is_hmm_han(chars[j].1) == matched {
-            j += 1;
-        }
+        let ch = chars[i].1;
+        let matched = params.supports(ch);
         let start = chars[i].0 as usize;
+        if !matched && super::is_cjk(ch) {
+            words(&text[start..start + ch.len_utf8()]);
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        if matched {
+            while j < n && params.supports(chars[j].1) {
+                j += 1;
+            }
+        } else {
+            while j < n && !super::is_cjk(chars[j].1) {
+                j += 1;
+            }
+        }
         let end = chars.get(j).map_or_else(
             || chars[j - 1].0 as usize + chars[j - 1].1.len_utf8(),
             |&(offset, _)| offset as usize,
@@ -372,6 +390,11 @@ pub struct HmmModel {
 }
 
 impl HmmParams for HmmModel {
+    #[inline]
+    fn supports(&self, ch: char) -> bool {
+        super::is_cjk(ch) && self.emit_probs.contains_key(&ch)
+    }
+
     #[inline]
     fn initial_prob(&self, state: usize) -> f64 {
         self.initial_probs[state]
@@ -516,6 +539,37 @@ mod tests {
             &mut hmm_context,
         )
     }
+    #[test]
+    fn rare_hmm_boundaries() {
+        let mut words = Vec::new();
+        cut("一鿕鿖鿿㐀䶿𠀀𠀁豈丽--abc_def，。学习", &mut words);
+        assert_eq!(
+            words,
+            [
+                "一", "鿕", "鿖", "鿿", "㐀", "䶿", "𠀀", "𠀁", "豈", "丽", "--", "abc_def",
+                "，。", "学习"
+            ]
+        );
+    }
+
+    #[test]
+    fn rare_hmm_custom_emissions() {
+        // Force Begin → End for pairs, including ASCII if it were admitted.
+        let data = "0 -100 -100 -100\n-100 0 -100 -100\n0 -100 -100 0\n\
+                    -100 0 -100 -100\n0 -100 -100 0\n\
+                    甲:0,㐀:0,𠀀:0,豈:0,a:0,b:0,c:0,d:0\n\
+                    甲:0,㐀:0,𠀀:0,豈:0,a:0,b:0,c:0,d:0\n甲:0\n甲:0\n";
+        let model = HmmModel::load(&mut data.as_bytes()).unwrap();
+        let mut j = crate::Jieba::empty();
+        j.set_hmm_model(model);
+        let input = "甲㐀𠀁𠀂𠀀甲豈甲abcd";
+        let got: Vec<_> = j.cut(input, true).into_iter().map(|t| t.word).collect();
+        assert_eq!(got, ["甲㐀", "𠀁", "𠀂", "𠀀甲", "豈甲", "abcd"]);
+        for id in ["WES-5.4.5", "abc_def", "3.14", "100%"] {
+            assert_eq!(j.cut(id, true)[0].word, id);
+        }
+    }
+
     #[test]
     #[allow(non_snake_case)]
     fn test_viterbi() {

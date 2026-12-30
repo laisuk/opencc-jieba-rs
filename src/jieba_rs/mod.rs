@@ -1432,6 +1432,32 @@ mod route_tests {
     }
 
     #[test]
+    fn rare_hmm_offsets_and_dictionary() {
+        let mut j = Jieba::empty();
+        let input = "㐀𠀀豈𠀁";
+        for hmm in [false, true] {
+            let tokens = j.tokenize(input, TokenizeMode::Default, hmm);
+            let mut streamed = Vec::new();
+            j.cut_words(input, hmm, |w, n| streamed.push((w, n)));
+            assert_eq!(streamed, [("㐀", 1), ("𠀀", 1), ("豈", 1), ("𠀁", 1)]);
+            assert_eq!(tokens, j.cut(input, hmm));
+            assert_eq!(tokens.len(), 4);
+            for (i, token) in tokens.iter().enumerate() {
+                assert_eq!((token.start, token.end), (i, i + 1));
+                assert_eq!(
+                    (token.byte_start, token.byte_end),
+                    [(0, 3), (3, 7), (7, 10), (10, 14)][i]
+                );
+                assert_eq!(token.word, streamed[i].0);
+            }
+        }
+        j.add_word("𠀀豈", Some(100), Some("nz"));
+        for hmm in [false, true] {
+            assert_eq!(words(&j, input, hmm), ["㐀", "𠀀豈", "𠀁"]);
+        }
+    }
+
+    #[test]
     fn dictionary_large_frequency() {
         let max = usize::MAX;
         let mut j = Jieba::empty();
