@@ -26,13 +26,21 @@ mod tests {
         assert_eq!(cc.jieba_tag(word, false)[0].1, "updated");
         cc.add_word_extended(word, Some(100000000), Some("domain"))
             .unwrap();
-        let input = "甲乙丙丁 甲乙 甲乙丙丁 甲乙";
-        for extract in [
-            OpenCC::keyword_extract_tfidf_pos,
-            OpenCC::keyword_extract_textrank_pos,
-        ] {
-            assert!(extract(&cc, input, 10, Some(&["domain", "old"])).contains(&word.to_owned()));
-            assert!(!extract(&cc, input, 10, Some(&["updated", "old"])).contains(&word.to_owned()));
+        assert_eq!(cc.jieba_tag(word, false)[0].1, "domain");
+        #[cfg(feature = "keywords")]
+        {
+            let input = "甲乙丙丁 甲乙 甲乙丙丁 甲乙";
+            for extract in [
+                OpenCC::keyword_extract_tfidf_pos,
+                OpenCC::keyword_extract_textrank_pos,
+            ] {
+                assert!(
+                    extract(&cc, input, 10, Some(&["domain", "old"])).contains(&word.to_owned())
+                );
+                assert!(
+                    !extract(&cc, input, 10, Some(&["updated", "old"])).contains(&word.to_owned())
+                );
+            }
         }
         for tag in [Some("n"), None, Some("")] {
             cc.load_user_dict_entries(&[UserDictEntry {
