@@ -8,10 +8,17 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [0.9.2] - Unreleased
 
+### Fixed
+
+- TF-IDF uses the lower median of the merged table after overrides (#192).
+  Failed reads leave the table and median intact.
+- TF-IDF and TextRank exclude whitespace-only keywords, including CRLF (#186).
+- Jieba supports totals above `usize::MAX` and caps frequency suggestions at that limit (#184).
+
 ### Changed
 
 - Vendored Jieba dictionary readers require an unsigned frequency, including zero (#185).
-  OpenCC user files still support automatic frequencies in file order. Supplied POS tags
+  `OpenCC` user files still support automatic frequencies in file order. Supplied POS tags
   replace previous tags, omitted tags preserve them, and explicit empty tags clear them (#189).
 
 - Python: stream unchanged Office and EPUB entries and validate temporary archives

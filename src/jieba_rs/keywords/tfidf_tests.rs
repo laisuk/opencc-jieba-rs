@@ -163,21 +163,24 @@ fn builtin_matches_independently_loaded_idf_and_baseline_results() {
 fn custom_duplicates_lower_median_ties_and_merge_semantics() {
     let jieba = small_jieba();
     let mut extractor = custom("alpha 2\nbeta 8\nalpha 10\ngamma 4\nignored\nbad invalid\n");
-    assert_eq!(extractor.data.median_idf, 4.0); // lower median of [2,8,10,4], duplicates included
+    assert_eq!(extractor.data.median_idf, 8.0);
     assert_eq!(extractor.data.idf_dict.len(), 3);
     assert_eq!(
         bits(extractor.extract_keywords(&jieba, "alpha beta gamma delta alpha", 100, &[])),
         vec![
             ("alpha".into(), 4.0f64.to_bits(), "n".into()),
             ("beta".into(), 1.6f64.to_bits(), "v".into()),
-            ("delta".into(), 0.8f64.to_bits(), "nz".into()),
+            ("delta".into(), 1.6f64.to_bits(), "nz".into()),
             ("gamma".into(), 0.8f64.to_bits(), "n".into()),
         ]
     );
     extractor
         .load_dict(&mut Cursor::new("beta 12\nbeta 6\ndelta 14\n"))
         .unwrap();
-    assert_eq!(extractor.data.median_idf, 12.0); // median of this load, NOT the merged map
+    assert_eq!(extractor.data.median_idf, 6.0);
+    let merged = custom("alpha 10\nbeta 6\ngamma 4\ndelta 14\n");
+    assert_eq!(extractor.data.idf_dict, merged.data.idf_dict);
+    assert_eq!(extractor.data.median_idf, merged.data.median_idf);
     assert_eq!(extractor.data.idf_dict["beta"], 6.0);
     assert_eq!(extractor.data.idf_dict["alpha"], 10.0);
     assert_eq!(extractor.data.idf_dict["delta"], 14.0);
@@ -210,7 +213,7 @@ fn default_custom_load_and_configuration_do_not_affect_other_extractors() {
         .load_dict(&mut Cursor::new("alpha 99\nalpha 7\nbeta 15\n"))
         .unwrap();
     assert_eq!(changed.data.idf_dict["alpha"], 7.0);
-    assert_eq!(changed.data.median_idf, 15.0);
+
     *changed.config_mut() = KeywordExtractConfig::builder()
         .add_stop_word("alpha")
         .build();
@@ -219,7 +222,7 @@ fn default_custom_load_and_configuration_do_not_affect_other_extractors() {
         .iter()
         .all(|k| k.keyword != "alpha"));
     changed.load_dict(&mut Cursor::new("beta 3\n")).unwrap();
-    assert_eq!(changed.data.median_idf, 3.0);
+
     assert_eq!(changed.data.idf_dict["alpha"], 7.0);
     assert_eq!(
         before,
@@ -270,7 +273,9 @@ fn default_tables_are_shared_and_only_the_customized_extractor_detaches() {
             .unwrap()
             .as_ptr()
     );
-    assert_eq!(second.data.median_idf, 9.0);
+    let mut values: Vec<_> = second.data.idf_dict.values().copied().collect();
+    values.sort_by(f64::total_cmp);
+    assert_eq!(second.data.median_idf, values[(values.len() - 1) / 2]);
     assert!(std::ptr::eq(
         first.data.as_ref(),
         TfIdf::default().data.as_ref()
@@ -300,22 +305,22 @@ impl BufRead for FailingReader {
 }
 
 #[test]
-fn failed_and_empty_loads_preserve_baseline_partial_update_and_panic_behavior() {
+fn failed_and_empty_loads_preserve_map_median_and_sharing() {
     for mut extractor in [custom("alpha 2\nbeta 4\n"), TfIdf::default()] {
+        let alpha = extractor.data.idf_dict.get("alpha").copied();
+        let borrowed = matches!(extractor.data, Cow::Borrowed(_));
         let median = extractor.data.median_idf.to_bits();
         let error = extractor
             .load_dict(&mut FailingReader(Cursor::new(b"alpha 99\n")))
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Other);
-        assert_eq!(extractor.data.idf_dict["alpha"], 99.0); // loading was not transactional
+        assert_eq!(extractor.data.idf_dict.get("alpha").copied(), alpha);
         assert_eq!(extractor.data.median_idf.to_bits(), median);
         for input in ["", "ignored\ninvalid not-a-float\n"] {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                extractor.load_dict(&mut Cursor::new(input)).unwrap();
-            }));
-            assert!(result.is_err()); // preserve baseline empty median selection panic
+            extractor.load_dict(&mut Cursor::new(input)).unwrap();
+            assert_eq!(matches!(extractor.data, Cow::Borrowed(_)), borrowed);
             assert_eq!(extractor.data.median_idf.to_bits(), median);
-            assert_eq!(extractor.data.idf_dict["alpha"], 99.0);
+            assert_eq!(extractor.data.idf_dict.get("alpha").copied(), alpha);
         }
     }
 }

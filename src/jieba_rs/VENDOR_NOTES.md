@@ -115,6 +115,19 @@ with upstream v0.12.0.
   exact dictionary membership, including zero-frequency records. TextRank
   keeps rejected tokens' positions in its co-occurrence window.
 
+## Selective upstream backports — post-v0.12.1
+
+- [#192](https://github.com/messense/jieba-rs/commit/6ff6b1ceeb5eee485d197b72d42bd0be8e3a37df)
+  computes the lower median over final IDF values after overrides using linear
+  selection. Custom loads stage entries until EOF. Failed or empty updates
+  preserve the shared `OnceLock` table and its `Cow` borrowing state.
+- [#186](https://github.com/messense/jieba-rs/commit/078b557751e7c727be2993b2585bc5e022afca7d)
+  excludes Unicode whitespace-only tokens during keyword validation.
+  TextRank still counts filtered positions in its window.
+- [#184](https://github.com/messense/jieba-rs/commit/b02e1e7bcd7d119028b8f89402283dd30746429a)
+  widens the aggregate to `u128`. Word frequencies stay `usize`, suggestions
+  saturate, and DAG scoring uses cached logarithms. Zero retains membership.
+
 The keyword comparison against the post-route-fix baseline (`90167d0`)
 matched 432 ordered result vectors, including tags and exact `f64` weight
 bits. The matrix covered both extractors, HMM on and off, empty, selective

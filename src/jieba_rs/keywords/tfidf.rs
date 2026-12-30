@@ -86,12 +86,16 @@ impl TfIdf {
     #[allow(dead_code)]
     pub fn load_dict(&mut self, dict: &mut impl BufRead) -> io::Result<()> {
         let mut buf = String::new();
-        let mut idfs = Vec::new();
+        let mut updates = HashMap::default();
         while dict.read_line(&mut buf)? > 0 {
-            self.data.to_mut().load_line(&buf, &mut idfs);
+            IdfData::parse_line(&buf, &mut updates);
             buf.clear();
         }
-        self.data.to_mut().set_median(idfs);
+        if !updates.is_empty() {
+            let data = self.data.to_mut();
+            data.idf_dict.extend(updates);
+            data.recompute_median();
+        }
         Ok(())
     }
 
@@ -109,18 +113,14 @@ impl TfIdf {
 impl IdfData {
     /// Load a dictionary held in memory, line by line and without copying.
     fn load_str(&mut self, dict: &str) {
-        let mut idfs = Vec::with_capacity(bytecount::count(dict.as_bytes(), b'\n') + 1);
-        self.idf_dict.reserve(idfs.capacity());
+        self.idf_dict.reserve(bytecount::count(dict.as_bytes(), b'\n') + 1);
         for line in dict.lines() {
-            self.load_line(line, &mut idfs);
+            Self::parse_line(line, &mut self.idf_dict);
         }
-        self.set_median(idfs);
+        self.recompute_median();
     }
 
-    /// Add the `word idf` entry on `line`, if it is one, recording the
-    /// value in `idfs` as well.
-    #[inline]
-    fn load_line(&mut self, line: &str, idfs: &mut Vec<OrderedFloat>) {
+    fn parse_line(line: &str, entries: &mut HashMap<String, f64>) {
         let mut parts = line.split_whitespace();
 
         let (Some(word), Some(idf)) = (
@@ -130,17 +130,16 @@ impl IdfData {
             return;
         };
 
-        self.idf_dict.insert(word.to_string(), idf);
-        idfs.push(OrderedFloat(idf));
+        entries.insert(word.to_owned(), idf);
     }
 
-    /// The median of the IDFs of one load, duplicates included, so that it
-    /// is over what was read rather than over the merged dictionary. It is
-    /// the lower median: the value with `len / 2` values above it, which is
-    /// ascending index `(len - 1) / 2`. Selection is linear, where the heap
-    /// this replaced popped half the values one by one.
-    fn set_median(&mut self, mut idfs: Vec<OrderedFloat>) {
-        let mid = idfs.len().saturating_sub(1) / 2;
+    /// Select the lower median of the effective table in linear time.
+    fn recompute_median(&mut self) {
+        if self.idf_dict.is_empty() {
+            return;
+        }
+        let mut idfs: Vec<_> = self.idf_dict.values().copied().map(OrderedFloat).collect();
+        let mid = (idfs.len() - 1) / 2;
         let (_, median, _) = idfs.select_nth_unstable(mid);
         self.median_idf = median.into_inner();
     }

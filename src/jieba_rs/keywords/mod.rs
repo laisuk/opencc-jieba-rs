@@ -92,12 +92,14 @@ impl KeywordExtractConfig {
     pub(crate) fn is_keyword(&self, s: &str) -> bool {
         let mut char_count = 0;
         let mut has_uppercase = false;
+        let mut has_content = false;
         for ch in s.chars() {
+            has_content = has_content || !ch.is_whitespace();
             char_count += 1;
             has_uppercase |= ch.is_uppercase();
         }
 
-        if char_count < self.min_keyword_length() || self.stop_words_lookup.contains(s) {
+        if !has_content || char_count < self.min_keyword_length() || self.stop_words_lookup.contains(s) {
             return false;
         }
 
@@ -191,6 +193,22 @@ pub trait KeywordExtract {
 mod tests {
     use super::*;
     use super::{textrank::TextRank, tfidf::TfIdf};
+
+    #[test]
+    fn keyword_whitespace() {
+        let config = KeywordExtractConfig::builder().min_keyword_length(1).build();
+        for token in ["\n", "\r\n", "\u{3000}\u{a0}", "\t"] {
+            assert!(!config.is_keyword(token));
+        }
+        let j = Jieba::with_dict(&mut "学习 100 n\n學習 100 n\n".as_bytes()).unwrap();
+        let tf = TfIdf::default();
+        let tr = TextRank::default();
+        for extractor in [&tf as &dyn KeywordExtract, &tr] {
+            let lf = extractor.extract_keywords(&j, "学习\n學習\n学习", 10, &[]);
+            assert_eq!(lf.len(), 2);
+            assert_eq!(lf, extractor.extract_keywords(&j, "学习\r\n學習\r\n学习", 10, &[]));
+        }
+    }
 
     #[test]
     fn deferred_tags_match_streamed_tags() {

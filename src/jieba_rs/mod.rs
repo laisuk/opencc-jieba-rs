@@ -385,7 +385,7 @@ pub struct Jieba {
     tags: Vec<Box<str>>,
     tag_ids: FxHashMap<Box<str>, u32>,
     trie: CharTrie,
-    total: usize,
+    total: u128,
     log_total: f64,
     hmm_model: Option<HmmModel>,
 }
@@ -493,12 +493,12 @@ impl Jieba {
                 let old_freq = self.records[word_id as usize].freq;
                 self.update_record(word_id as usize, freq, tag);
 
-                self.total += freq;
-                self.total -= old_freq;
+                self.total += freq as u128;
+                self.total -= old_freq as u128;
             }
             None => {
                 self.push_record(word, freq, tag.unwrap_or(""));
-                self.total += freq;
+                self.total += freq as u128;
             }
         };
         self.update_log_total();
@@ -544,7 +544,7 @@ impl Jieba {
     }
 
     fn finish_load(&mut self) {
-        self.total = self.records.iter().map(|n| n.freq).sum();
+        self.total = self.records.iter().map(|n| n.freq as u128).sum();
         self.update_log_total();
     }
 
@@ -652,7 +652,7 @@ impl Jieba {
             freq + (self.get_word_freq(token.word, 1) as f64).ln() - logtotal
         });
         std::cmp::max(
-            (logfreq + logtotal).exp() as usize + 1,
+            ((logfreq + logtotal).exp() as usize).saturating_add(1),
             self.get_word_freq(segment, 1),
         )
     }
@@ -1429,6 +1429,27 @@ mod route_tests {
         assert!(jieba.tag_ids.contains_key("ignored"));
         jieba.add_word("中國", Some(1), None);
         assert_eq!(jieba.total, 52);
+    }
+
+    #[test]
+    fn dictionary_large_frequency() {
+        let max = usize::MAX;
+        let mut j = Jieba::empty();
+        j.add_word("甲", Some(max), Some("n"));
+        j.add_word("乙", Some(max), None);
+        j.add_word("甲", Some(max), Some("v"));
+        assert_eq!(j.total, 2 * max as u128);
+        assert_eq!(j.suggest_freq("甲"), max);
+        assert_eq!(j.add_word("甲", None, None), max);
+        let dict = format!("甲乙 {max}\n");
+        j.load_dict(&mut dict.as_bytes()).unwrap();
+        assert_eq!(j.total, 3 * max as u128);
+        assert_eq!(words(&j, "甲乙", false), ["甲乙"]);
+        let invalid = format!("甲乙 0 n\n乙 {}\n", max as u128 + 1);
+        assert!(j.load_dict(&mut invalid.as_bytes()).is_err());
+        assert_eq!(j.total, 3 * max as u128);
+        assert_eq!(j.get_word_freq("甲乙", 0), max);
+        assert_eq!(words(&j, "甲乙", false), ["甲乙"]);
     }
 
     #[test]
