@@ -37,11 +37,13 @@ fn segmentation_and_tokenization_match_serial_jieba_across_threshold_and_threads
     cc.add_word("甲-乙", Some(100_000), Some("nz")).unwrap();
     cc.add_word("Alpha-beta_42", Some(100_000), Some("eng"))
         .unwrap();
-    let sample = "南京市长江大桥與軟體，甲-乙 Alpha-beta_42 C++ abc\ndef\r\n𠀀㐀𠀁豈🙂\t!";
+    cc.add_word("IP位址", Some(0), Some("n")).unwrap();
+    let sample = "南京市长江大桥與軟體，甲-乙 Alpha-beta_42 C++ abc\ndef\r\n𠀀㐀𠀁豈🙂\t!IP位址";
     let mut inputs = vec![
         String::new(),
         sample.to_owned(),
         "甲".repeat(5500),
+        "IP位址".repeat(2100),
         "Alpha-beta_42".repeat(1300),
         "🙂\r\n".repeat(2800),
     ];

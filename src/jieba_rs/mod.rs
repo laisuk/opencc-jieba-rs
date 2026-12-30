@@ -145,10 +145,10 @@ fn is_han_default(c: char) -> bool {
     }
 }
 
-/// RE_HAN_CUT_ALL character class: CJK only
+/// Full mode also keeps legacy LF groups intact across chunk boundaries.
 #[inline]
 fn is_han_cut_all(c: char) -> bool {
-    is_cjk(c)
+    is_han_default(c) || c == '\n'
 }
 
 /// RE_SKIP_CUT_ALL: anything not in `[a-zA-Z0-9+#\n]`
@@ -284,7 +284,7 @@ fn segmentation_chunks_keep_complete_runs_and_scalar_bases() {
         ),
         (
             BoundaryPolicy::Full,
-            vec!["甲", "-", "乙", "\r\n", "𠀀", "🙂C++\nabc"],
+            vec!["甲-乙", "\r", "\n𠀀", "🙂", "C++\nabc"],
         ),
     ] {
         let chunks = segmentation_chunks(input, policy, 1);
@@ -717,7 +717,7 @@ impl Jieba {
     }
 
     /// Push dictionary matches and uncovered scalars in position order.
-    fn cut_all_tokens<'a>(
+    fn cut_all_tokens<'a, const ASCII: bool>(
         &self,
         block: &'a str,
         chars: &[(u32, char)],
@@ -726,35 +726,57 @@ impl Jieba {
         tokens: &mut Vec<Token<'a>>,
     ) {
         let byte_offset_in_sentence = block.as_ptr() as usize - base;
-        // The first position that has no token covering it yet.
-        let mut covered = 0;
-        for (pos, &(byte_start, _)) in chars.iter().enumerate() {
-            self.trie.prefetch_second_step(chars, pos + trie::LOOKAHEAD);
-            let byte_start = byte_start as usize;
-            let start = block_unicode_start + pos;
-            let mut emit = |end| {
-                let byte_end = Self::byte_at(block, chars, end);
-                tokens.push(Token {
-                    word: &block[byte_start..byte_end],
-                    start,
-                    end: block_unicode_start + end,
-                    byte_start: byte_offset_in_sentence + byte_start,
-                    byte_end: byte_offset_in_sentence + byte_end,
-                });
-            };
-            // Prefixes arrive shortest first, so the last end is enough
-            // to update coverage. With no match, longest_end stays at pos.
-            let mut longest_end = pos;
-            self.trie.for_each_prefix_at(chars, pos, |end, _| {
-                emit(end);
-                longest_end = end;
+        let emit = |tokens: &mut Vec<Token<'a>>, start, end| {
+            let from = Self::byte_at(block, chars, start);
+            let to = Self::byte_at(block, chars, end);
+            tokens.push(Token {
+                word: &block[from..to],
+                start: block_unicode_start + start,
+                end: block_unicode_start + end,
+                byte_start: byte_offset_in_sentence + from,
+                byte_end: byte_offset_in_sentence + to,
             });
-            if longest_end > covered {
-                covered = longest_end;
-            } else if pos == covered {
-                emit(pos + 1);
+        };
+        // Uncovered ASCII groups wait until the next match or separator.
+        let mut covered = 0;
+        let mut pos = 0;
+        while pos < chars.len() {
+            self.trie.prefetch_second_step(chars, pos + trie::LOOKAHEAD);
+            let ch = chars[pos].1;
+            let mut longest = pos;
+            self.trie.for_each_prefix_at(chars, pos, |end, _| {
+                if ASCII
+                    && chars[end - 1].1.is_ascii_alphanumeric()
+                    && end < chars.len()
+                    && chars[end].1.is_ascii_alphanumeric()
+                {
+                    return;
+                }
+                if ASCII && pos > covered {
+                    emit(tokens, covered, pos);
+                    covered = pos;
+                }
+                emit(tokens, pos, end);
+                longest = end;
+            });
+            if longest > pos {
+                covered = covered.max(longest);
+            } else if pos >= covered && (!ASCII || is_skip_cut_all(ch)) {
+                if ASCII && pos > covered {
+                    emit(tokens, covered, pos);
+                }
+                emit(tokens, pos, pos + 1);
                 covered = pos + 1;
             }
+            pos += 1;
+            if ASCII && ch.is_ascii_alphanumeric() {
+                while pos < chars.len() && chars[pos].1.is_ascii_alphanumeric() {
+                    pos += 1;
+                }
+            }
+        }
+        if ASCII && covered < chars.len() {
+            emit(tokens, covered, chars.len());
         }
     }
 
@@ -1041,7 +1063,8 @@ impl Jieba {
         tokens
     }
 
-    /// Emits overlapping CJK dictionary matches and individual uncovered CJK scalars.
+    /// Emits overlapping dictionary matches, including mixed ASCII/CJK words.
+    /// ASCII alphanumeric runs are indivisible. Uncovered CJK scalars stand alone.
     /// Other runs use full-mode grouping, with HMM disabled.
     ///
     /// # Arguments
@@ -1058,36 +1081,50 @@ impl Jieba {
             let Scratch { chars, .. } = &mut *scratch;
             let mut splitter = SplitByCharacterClass::new(sentence, is_han_cut_all);
 
-            while let Some(state) = splitter.next_recording(chars) {
+            loop {
+                chars.clear();
+                let mut has_ascii = false;
+                let Some(state) = splitter.advance(|offset, ch| {
+                    has_ascii |= ch.is_ascii();
+                    chars.push((offset as u32, ch));
+                }) else {
+                    break;
+                };
                 match state {
                     SplitState::Matched(block) => {
                         assert!(!block.is_empty());
                         let block_unicode_start = unicode_offset;
                         unicode_offset += chars.len();
-                        self.cut_all_tokens(block, chars, base, block_unicode_start, &mut tokens);
+                        // Keep ASCII boundary checks out of the CJK-only trie walk.
+                        if has_ascii {
+                            self.cut_all_tokens::<true>(
+                                block,
+                                chars,
+                                base,
+                                block_unicode_start,
+                                &mut tokens,
+                            );
+                        } else {
+                            self.cut_all_tokens::<false>(
+                                block,
+                                chars,
+                                base,
+                                block_unicode_start,
+                                &mut tokens,
+                            );
+                        }
                     }
                     SplitState::Unmatched(block) => {
                         assert!(!block.is_empty());
-                        // RE_SKIP_CUT_ALL matched single characters, so each
-                        // is a token of its own; a run of what it did not
-                        // match (alphanumerics, `+`, `#`, newlines) is one.
-                        let mut i = 0;
-                        while i < chars.len() {
-                            let mut j = i + 1;
-                            if !is_skip_cut_all(chars[i].1) {
-                                while j < chars.len() && !is_skip_cut_all(chars[j].1) {
-                                    j += 1;
-                                }
-                            }
-                            let word = &block
-                                [Self::byte_at(block, chars, i)..Self::byte_at(block, chars, j)];
+                        for i in 0..chars.len() {
+                            let word = &block[Self::byte_at(block, chars, i)
+                                ..Self::byte_at(block, chars, i + 1)];
                             tokens.push(Self::make_token_incremental(
                                 word,
                                 base,
                                 &mut unicode_offset,
-                                j - i,
+                                1,
                             ));
-                            i = j;
                         }
                     }
                 }

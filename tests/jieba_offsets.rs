@@ -1,6 +1,113 @@
 use opencc_jieba_rs::{HmmModel, Jieba};
 
 #[test]
+fn exhaustive_mixed_boundaries() {
+    let dict = "T恤 0\nIP地址 1\nIP位址 1\n地址 1\n小SUV 1\n小S 1\n11號店 1\n1號店 1\n㐀IP 0\n㐀IP地址 1\n𠀀T恤 1\n";
+    let j = Jieba::with_dict(&mut dict.as_bytes()).unwrap();
+    let joined: Vec<_> = j
+        .cut_all("小SUV11號店")
+        .into_iter()
+        .map(|t| t.word)
+        .collect();
+    assert_eq!(joined, ["小", "SUV11", "號", "店"]);
+    let input = "🙂㐀IP地址𠀀T恤，IP位址小SUV、11號店ABCT恤\r\n𠀁";
+    let tokens = j.cut_all(input);
+    let words: Vec<_> = tokens.iter().map(|t| t.word).collect();
+    assert_eq!(
+        words,
+        [
+            "🙂",
+            "㐀IP",
+            "㐀IP地址",
+            "IP地址",
+            "地址",
+            "𠀀T恤",
+            "T恤",
+            "，",
+            "IP位址",
+            "小SUV",
+            "、",
+            "11號店",
+            "ABCT",
+            "恤",
+            "\r",
+            "\n",
+            "𠀁"
+        ]
+    );
+    let bytes: Vec<_> = input
+        .char_indices()
+        .map(|(i, _)| i)
+        .chain([input.len()])
+        .collect();
+    let mut covered = 0;
+    for (t, (a, b)) in tokens.iter().zip([
+        (0, 1),
+        (1, 4),
+        (1, 6),
+        (2, 6),
+        (4, 6),
+        (6, 9),
+        (7, 9),
+        (9, 10),
+        (10, 14),
+        (14, 18),
+        (18, 19),
+        (19, 23),
+        (23, 27),
+        (27, 28),
+        (28, 29),
+        (29, 30),
+        (30, 31),
+    ]) {
+        assert!(a <= covered);
+        covered = covered.max(b);
+        assert_eq!((t.start, t.end), (a, b));
+        assert_eq!((t.byte_start, t.byte_end), (bytes[a], bytes[b]));
+        assert_eq!(t.word, &input[bytes[a]..bytes[b]]);
+    }
+    assert_eq!(covered, input.chars().count());
+}
+
+#[test]
+fn exhaustive_mixed_connectors() {
+    let mut j = Jieba::empty();
+    let input = "WES-5.4.5 Alpha-beta_42 C++ 3.14 100% abc\ndef";
+    let words = |j: &Jieba| {
+        j.cut_all(input)
+            .into_iter()
+            .map(|t| t.word)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        words(&j),
+        [
+            "WES", "-", "5", ".", "4", ".", "5", " ", "Alpha", "-", "beta", "_", "42", " ", "C++",
+            " ", "3", ".", "14", " ", "100", "%", " ", "abc\ndef"
+        ]
+    );
+    for w in ["WES-5.4.5", "Alpha-beta_42", "C++", "3.14", "100%"] {
+        j.add_word(w, Some(0), None);
+    }
+    assert_eq!(
+        words(&j),
+        [
+            "WES-5.4.5",
+            " ",
+            "Alpha-beta_42",
+            " ",
+            "C++",
+            " ",
+            "3.14",
+            " ",
+            "100%",
+            " ",
+            "abc\ndef"
+        ]
+    );
+}
+
+#[test]
 fn search_connector_parts_keep_unicode_and_byte_offsets() {
     let mut jieba = Jieba::empty();
     let compound = "-甲ab__12.cd-𠀀";

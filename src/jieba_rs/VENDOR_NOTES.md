@@ -517,6 +517,21 @@ doctests.
   The built-in model keeps its U+4E00–U+9FD5 range check and indexed
   Hans/Hant rows. POS inference uses its own model.
 
+- [#188](https://github.com/messense/jieba-rs/commit/f69653cbfde53010ebaafe88686fed01d6b75224)
+  extends full-mode trie walks across ASCII and CJK. Matches appear by start,
+  shortest prefix first, even inside an earlier match. Only whole ASCII
+  alphanumeric runs can participate. For example, `小SUV` excludes `小S`
+  and `ABCT恤` excludes `T恤`. Uncovered ideographs remain singletons (#182).
+  Local full-mode chunks use the same connector class as accurate mode plus
+  LF. Registered identifiers such as `Alpha-beta_42` can now match in full.
+  Unmatched ASCII keeps the previous grouping of alphanumerics, plus signs,
+  hashes and LF. Other uncovered punctuation stays separate. CJK-only runs
+  use a specialized trie walk without ASCII boundary checks.
+- #187 declined. Explicit zero keeps dictionary membership, including
+  exhaustive hits, while route scoring excludes zero-frequency candidates.
+- #193 serves as a dictionary integrity reference only. The #190 dictionary
+  data changes were excluded from this code backport.
+
 ## Segmentation performance
 
 - `cut_for_search()` advances UTF-8 byte offsets and Unicode scalar offsets

@@ -55,6 +55,11 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- [#188](https://github.com/messense/jieba-rs/commit/f69653cbfde53010ebaafe88686fed01d6b75224)
+  extends exhaustive segmentation to mixed entries such as `IP地址` and
+  `小SUV`. Dictionary matches can span connectors but cannot split an ASCII
+  alphanumeric run. Uncovered CJK characters still appear individually.
+
 - Added `opencc-jieba segment --show-offsets` for cut and search modes, emitting
   escaped token text and zero-based, end-exclusive Unicode scalar and UTF-8
   byte offsets as TSV in native token order after CLI input preprocessing.

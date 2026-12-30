@@ -1929,9 +1929,9 @@ impl OpenCC {
 
     /// Segments input text using Jieba **full mode**.
     ///
-    /// Full mode emits overlapping dictionary matches and uncovered CJK
-    /// characters individually. It is mainly
-    /// useful for exhaustive text analysis.
+    /// Full mode emits overlapping dictionary matches, including mixed ASCII/CJK
+    /// entries, and individual uncovered CJK characters. Matches cannot split
+    /// an ASCII alphanumeric run.
     ///
     /// Uses Jieba's own `cut_all()` boundaries, including its grouping of
     /// ASCII alphanumerics, `+`, `#`, and newlines. Previous releases split at
