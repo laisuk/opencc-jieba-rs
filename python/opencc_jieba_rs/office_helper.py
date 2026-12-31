@@ -19,6 +19,7 @@ https://github.com/laisuk
 from __future__ import annotations
 
 import os
+import stat
 import uuid
 from contextlib import contextmanager, suppress
 import re
@@ -447,6 +448,35 @@ def _get_font_regex_pattern(office_format: str) -> Optional[re.Pattern[str]]:
     return re.compile(pattern) if pattern is not None else None
 
 
+def _output_in_source(source_dir: Path, output_path: Path) -> bool:
+    try:
+        root = source_dir.resolve()
+        destination = output_path.resolve()
+    except OSError as error:
+        if getattr(error, "winerror", None) != 1:
+            raise
+        # Some Windows RAM disks lack GetFinalPathNameByHandle. Compare
+        # directory identities instead, rejecting redirects or unusable IDs.
+        root_stat = source_dir.stat()
+        if not root_stat.st_ino:
+            raise
+        destination = Path(os.path.abspath(str(output_path)))
+        for path in (destination, *destination.parents):
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                continue
+            if (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                    or stat.S_ISLNK(info.st_mode)):
+                raise ValueError("Cannot verify EPUB output through a reparse point")
+            if not info.st_ino:
+                raise
+            if os.path.samestat(root_stat, info):
+                return True
+        return False
+    return root in destination.parents or root == destination
+
+
 def create_epub_zip_with_spec(source_dir: Path, output_path: Path) -> Tuple[bool, str]:
     """
     Create an EPUB-compliant ZIP package.
@@ -475,9 +505,7 @@ def create_epub_zip_with_spec(source_dir: Path, output_path: Path) -> Tuple[bool
             return False, ("❌ 'mimetype' file is missing. EPUB requires it as the "
                            "first entry.")
 
-        root = source_dir.resolve()
-        destination = output_path.resolve()
-        if root in destination.parents or root == destination:
+        if _output_in_source(source_dir, output_path):
             raise ValueError("EPUB output must be outside the source directory")
 
         files = sorted(source_dir.rglob("*"))

@@ -89,7 +89,8 @@ class TestPackages(unittest.TestCase):
         name = "xl/worksheets/s.xml"
         with zipfile.ZipFile(self.source, "w") as archive:
             archive.writestr(name, '<c t="inlineStr"><t>abc</t></c><f>abc</f>')
-        self.assertTrue(self.convert("xlsx")[0])
+        ok, message = self.convert("xlsx")
+        self.assertTrue(ok, message)
         with zipfile.ZipFile(self.output) as archive:
             self.assertEqual(archive.read(name), b'<c t="inlineStr"><t>ABC</t></c><f>abc</f>')
 
@@ -135,10 +136,50 @@ class TestPackages(unittest.TestCase):
         for path in (mime, folder / "book.epub"):
             self.assertFalse(create(folder, path)[0])
         self.assertEqual(mime.read_bytes(), b"mime")
-        with patch.object(office_helper.shutil, "copyfileobj", side_effect=OSError("failed")):
-            self.assertFalse(create(folder, self.output)[0])
+        with patch.object(office_helper.shutil, "copyfileobj", side_effect=OSError("failed")) as copy:
+            ok, message = create(folder, self.output)
+            copy.assert_called_once()
+            self.assertFalse(ok)
+            self.assertIn("failed", message)
         self.preserved()
-        self.assertTrue(create(folder, self.output)[0])
+        ok, message = create(folder, self.output)
+        self.assertTrue(ok, message)
+
+    def test_epub_unsupported_final_path(self):
+        folder = self.root / "book"
+        folder.mkdir()
+        mime = folder / "mimetype"
+        mime.write_bytes(b"mime")
+        error = OSError("Incorrect function")
+        error.winerror = 1
+        create = office_helper.create_epub_zip_with_spec
+        with patch.object(Path, "resolve", side_effect=error) as resolve:
+            ok, message = create(folder, self.output)
+            resolve.assert_called_once()
+            self.assertTrue(ok, message)
+            inside = folder / "missing" / "out.epub"
+            self.assertFalse(create(folder, inside)[0])
+            self.assertFalse(inside.parent.exists())
+            with patch.object(Path, "samefile", return_value=True) as samefile:
+                ok, message = create(folder, self.output)
+                samefile.assert_called_once_with(self.output)
+            self.assertFalse(ok)
+            self.assertIn("aliases", message)
+            self.assertEqual(mime.read_bytes(), b"mime")
+
+    def test_epub_unavailable_identity(self):
+        folder = self.root / "book"
+        folder.mkdir()
+        (folder / "mimetype").touch()
+        error = OSError("Incorrect function")
+        error.winerror = 1
+        with patch.object(Path, "resolve", side_effect=error), patch.object(
+            Path, "lstat", side_effect=OSError("identity unavailable")
+        ):
+            ok, message = office_helper.create_epub_zip_with_spec(folder, self.output)
+        self.assertFalse(ok)
+        self.assertIn("identity unavailable", message)
+        self.preserved()
 
 
 if __name__ == "__main__":
